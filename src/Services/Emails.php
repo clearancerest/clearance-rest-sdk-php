@@ -19,7 +19,7 @@ final class Emails extends Service
 	 *
 	 * @param string|null $emailAccount yalnızca bu adrese gelenler
 	 * @param string|null $emailSender yalnızca bu adresten gelenler
-	 * @param int|string|null $timestamp bu andan itibaren gelenler (saniye, milisaniye ya da mikrosaniye)
+	 * @param int|string|\DateTimeInterface|null $timestamp bu andan itibaren gelenler (saniye, milisaniye ya da mikrosaniye; `DateTimeInterface` verilebilir)
 	 * @param string|null $matchRegex yalnızca metni, HTML'i ya da konusu eşleşenler
 	 * @param string|null $codeRegex değer çıkarır (ilk yakalama grubu, yoksa tüm eşleşme) -> `code`
 	 * @param bool|null $markAsRead yanıttan sonra e-postayı okundu işaretler (proje ayarı ve posta kutusu izni gerekir); yanıttaki `mark_as_read` sonucu bildirir
@@ -29,7 +29,7 @@ final class Emails extends Service
 	public function wait(
 		?string $emailAccount = null,
 		?string $emailSender = null,
-		int|string|null $timestamp = null,
+		int|string|\DateTimeInterface|null $timestamp = null,
 		?string $matchRegex = null,
 		?string $codeRegex = null,
 		?bool $markAsRead = null,
@@ -38,7 +38,7 @@ final class Emails extends Service
 		return $this->call('wait', 'GET', '/emails/wait', Query::present([
 			'email_account' => $emailAccount,
 			'email_sender' => $emailSender,
-			'timestamp' => $timestamp,
+			'timestamp' => Query::timestamp($timestamp),
 			'match_regex' => $matchRegex,
 			'code_regex' => $codeRegex,
 			'mark_as_read' => $markAsRead,

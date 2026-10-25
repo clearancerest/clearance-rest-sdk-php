@@ -26,11 +26,12 @@ final class Numbers extends Service
 	 * `temporary` numaralar için hedef servisler (`GET /numbers/catalog/services`).
 	 *
 	 * @param string|null $country ISO 3166-1 alpha-2; verilirse yalnızca o ülkede sunulanlar
+	 * @param string|null $q adında ya da kodunda geçen servisler (büyük-küçük harf duyarsız)
 	 * @return array<string, mixed> `services[]: { code, name }`
 	 */
-	public function catalogServices(?string $country = null): array
+	public function catalogServices(?string $country = null, ?string $q = null): array
 	{
-		return $this->call('catalog_services', 'GET', '/numbers/catalog/services', Query::present([ 'country' => $country ]));
+		return $this->call('catalog_services', 'GET', '/numbers/catalog/services', Query::present([ 'country' => $country, 'q' => $q ]));
 	}
 
 	/**
@@ -98,7 +99,7 @@ final class Numbers extends Service
 	 * @param string|null $operator operatör (`temporary`)
 	 * @param string|null $phoneNumber kiralanacak numara (E.164, `monthly`)
 	 * @param string|null $lineType `local` | `mobile` | `national` | `toll_free` (`monthly`)
-	 * @param float|null $maxPrice bundan pahalıysa kiralama yapılmaz (`max_price_too_low`)
+	 * @param float|null $maxPrice kabul edilen en yüksek fiyat (USD). Katalog fiyatından düşükse `max_price_too_low`; `temporary` kiralamada katalog fiyatı önce denenir, yüksek fiyatlar yalnızca bu değere kadar; verilmezse tavan katalog fiyatının yaklaşık 2 katıdır
 	 * @param array<string, mixed>|null $metadata kiralanan numaraya yazılan metadata
 	 * @return array<string, mixed> `item`, `price`, `balance`
 	 */
@@ -243,7 +244,7 @@ final class Numbers extends Service
 	 *
 	 * @param string $number alıcı numara (E.164)
 	 * @param string|null $sender yalnızca bu göndericiden gelenler
-	 * @param int|string|null $timestamp bu andan sonra gelenler (saniye, milisaniye ya da mikrosaniye)
+	 * @param int|string|\DateTimeInterface|null $timestamp bu andan sonra gelenler (saniye, milisaniye ya da mikrosaniye; `DateTimeInterface` verilebilir)
 	 * @param string|null $matchRegex yalnızca gövdesi eşleşenler
 	 * @param string|null $codeRegex gövdeden kod çıkarır (ilk yakalama grubu, yoksa tüm eşleşme) -> `code`
 	 * @param int|null $timeout bekleme süresi (ms); yoksa istemcinin `timeout` değeri
@@ -252,7 +253,7 @@ final class Numbers extends Service
 	public function waitForSms(
 		string $number,
 		?string $sender = null,
-		int|string|null $timestamp = null,
+		int|string|\DateTimeInterface|null $timestamp = null,
 		?string $matchRegex = null,
 		?string $codeRegex = null,
 		?int $timeout = null,
@@ -260,7 +261,7 @@ final class Numbers extends Service
 		return $this->call('wait_for_sms', 'GET', '/numbers/sms/wait', Query::present([
 			'number' => $number,
 			'sender' => $sender,
-			'timestamp' => $timestamp,
+			'timestamp' => Query::timestamp($timestamp),
 			'match_regex' => $matchRegex,
 			'code_regex' => $codeRegex,
 		]), waits: true, timeout: $timeout);

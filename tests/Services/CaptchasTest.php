@@ -64,6 +64,18 @@ final class CaptchasTest extends TestCase
 		$this->assertSame('timeout', $timeout['status']);
 	}
 
+	public function testInvalidSolutionIsAFreeFailedResponse(): void
+	{
+		$sandbox = new Sandbox([
+			Sandbox::json([ 'success' => true, 'job_id' => 'j3', 'status' => 'failed', 'error' => [ 'code' => 'invalid_solution', 'message' => 'the solver returned an incomplete solution' ], 'price' => 0 ]),
+		]);
+
+		$result = $sandbox->client->captchas->resolve('turnstile', [ 'website_url' => 'https://example.com', 'website_key' => 'k' ]);
+		$this->assertSame('failed', $result['status']);
+		$this->assertSame('invalid_solution', $result['error']['code']);
+		$this->assertSame(0, $result['price']);
+	}
+
 	public function testProviderUnavailableAndValidationErrorsAreThrown(): void
 	{
 		$sandbox = new Sandbox([ Sandbox::error(503, 'provider_unavailable'), Sandbox::error(400, 'validation_error') ]);

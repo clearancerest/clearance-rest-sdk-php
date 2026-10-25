@@ -63,13 +63,16 @@ $sms = $client->numbers->waitForSms($number, timeout: 60_000);
 ```php
 // Catalog
 $client->numbers->catalogCountries('temporary');                       // type: temporary | monthly
-$client->numbers->catalogServices('US');
+$client->numbers->catalogServices('US', q: 'tele');                  // q: case-insensitive match on name or code
 $client->numbers->catalogOperators('US');
 $client->numbers->catalogPrices('temporary', 'US', service: 'tg');     // your price, not a cost
 $client->numbers->catalogAvailable('US', lineType: 'local', areaCode: '415');
 
 // Rent
 $client->numbers->rent(type: 'temporary', country: 'US', service: 'tg', maxPrice: 0.5, metadata: ['order' => 'o1']);
+// For temporary numbers the catalogPrices price is the first price a rental tries, so passing it as maxPrice never fails
+// with max_price_too_low. Without maxPrice the cap is about twice that price; the balance is held up to the cap and only
+// the actual price is charged.
 $client->numbers->rent(type: 'monthly', country: 'US', phoneNumber: '+14155550100');
 
 // Inventory
@@ -85,7 +88,7 @@ $client->numbers->releaseItem($id);
 $client->numbers->resendItem($id);
 
 // Wait for an SMS
-$sms = $client->numbers->waitForSms('+14155550100', sender: 'Service', timestamp: time(), matchRegex: 'code', codeRegex: '(\d{6})');
+$sms = $client->numbers->waitForSms('+14155550100', sender: 'Service', timestamp: new DateTimeImmutable(), matchRegex: 'code', codeRegex: '(\d{6})');
 ```
 
 ## Emails
@@ -138,7 +141,7 @@ $result = $client->captchas->resolve('turnstile', [
 
 match ($result['status']) {
     'solved'  => $token = $result['solution']['token'],
-    'failed'  => throw new RuntimeException($result['error']['message']),
+    'failed'  => throw new RuntimeException($result['error']['message']), // not charged, e.g. error.code "invalid_solution" when the solver's answer did not match the type's contract
     'timeout' => null, // no solution within the wait time; not charged
 };
 
@@ -284,7 +287,7 @@ $client = new Client([
 | Service | Method | Endpoint |
 |---|---|---|
 | `numbers` | `catalogCountries(type)` | `GET /numbers/catalog/countries` |
-| | `catalogServices(?country)` | `GET /numbers/catalog/services` |
+| | `catalogServices(?country, ?q)` | `GET /numbers/catalog/services` |
 | | `catalogOperators(country)` | `GET /numbers/catalog/operators` |
 | | `catalogPrices(type, country, ?service, ?lineType)` | `GET /numbers/catalog/prices` |
 | | `catalogAvailable(country, ?lineType, ?areaCode, ?contains, ?mms, ?voice)` | `GET /numbers/catalog/available` |

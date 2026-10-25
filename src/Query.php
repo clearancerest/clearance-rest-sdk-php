@@ -24,6 +24,18 @@ final class Query
 	}
 
 	/**
+	 * `timestamp` parametresi: sayı ya da string aynen gider; `DateTimeInterface` epoch milisaniyeye çevrilir.
+	 */
+	public static function timestamp(int|string|\DateTimeInterface|null $value): int|string|null
+	{
+		if ($value instanceof \DateTimeInterface) {
+			return (int) $value->format('Uv');
+		}
+
+		return $value;
+	}
+
+	/**
 	 * `['owner_id' => 'org_1']` → `['metadata.owner_id' => 'org_1']`; `$absent` virgüllü liste.
 	 *
 	 * @param array<string, scalar>|null $metadata

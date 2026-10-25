@@ -28,6 +28,10 @@ final class NumbersTest extends TestCase
 
 		$sandbox->client->numbers->catalogServices('US');
 		$this->assertSame('/numbers/catalog/services?country=US', $sandbox->target());
+
+		$sandbox = new Sandbox([ Sandbox::json() ]);
+		$sandbox->client->numbers->catalogServices('US', q: 'tele');
+		$this->assertSame('/numbers/catalog/services?country=US&q=tele', $sandbox->target());
 	}
 
 	public function testCatalogOperators(): void
@@ -191,6 +195,15 @@ final class NumbersTest extends TestCase
 		);
 		$this->assertSame('60000', $sandbox->request()->getHeaderLine('X-Service-Timeout'));
 		$this->assertSame('123456', $sms['code']);
+	}
+
+	public function testWaitForSmsAcceptsDateTimeAsEpochMilliseconds(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'code' => null, 'from' => 'Svc', 'to' => '+14155550100', 'body' => 'x', 'message_id' => 'm1', 'received_at' => '2026-10-25T10:00:00.000Z' ]) ]);
+
+		$sandbox->client->numbers->waitForSms('+14155550100', timestamp: new \DateTimeImmutable('@1700000000.123'));
+
+		$this->assertSame('/numbers/sms/wait?number=%2B14155550100&timestamp=1700000000123', $sandbox->target());
 	}
 
 	public function testWaitForSmsTimeoutIsHttp200WithWaitTimeoutError(): void

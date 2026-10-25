@@ -14,7 +14,8 @@ final class Captchas extends Service
 	 *
 	 * Yanıt HTTP 200'dür ve kendi `status` alanını taşır: `solved` (`solution` dolu, ücretlendirilir),
 	 * `failed` (`error: { code, message }`) ya da `timeout` (bekleme süresi doldu); son ikisi
-	 * ücretsizdir ve istisna fırlatılmaz. Geçersiz alan `ValidationException`, çözücü yoksa
+	 * ücretsizdir ve istisna fırlatılmaz (çözücünün çözümü tipin sözleşmesine uymazsa `failed` ve
+	 * `error.code: invalid_solution`). Geçersiz alan `ValidationException`, çözücü yoksa
 	 * `ProviderUnavailableException` fırlar.
 	 *
 	 * ```php
