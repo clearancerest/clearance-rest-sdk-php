@@ -2,9 +2,10 @@
 
 namespace ClearanceRest\Tests;
 
-use ClearanceRest\Exceptions\ChallengeRequestException;
-use ClearanceRest\Exceptions\ChallengeTimeoutException;
-use ClearanceRest\Tests\Support\RecordingClient;
+use ClearanceRest\Exceptions\ApiException;
+use ClearanceRest\Exceptions\NetworkException;
+use ClearanceRest\Exceptions\RequestTimeoutException;
+use ClearanceRest\Tests\Support\Sandbox;
 use ClearanceRest\Transport;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Psr7\Request;
@@ -13,121 +14,98 @@ use PHPUnit\Framework\TestCase;
 
 final class TransportTest extends TestCase
 {
-	public function testBuildUrlDropsNullParamsAndKeepsOthers(): void
+	public function testBuildUrlEncodesAndSkipsNulls(): void
 	{
-		$url = Transport::buildUrl('https://api.clearance.rest/numbers/', '/list', [ 'sync' => 'true', 'skip' => null ]);
+		$url = Transport::buildUrl('https://x.test/', '/a/b', [ 'number' => '+14155550100', 'skip' => null, 'flag' => true, 'off' => false, 'n' => 0 ]);
 
-		$this->assertSame('https://api.clearance.rest/numbers/list?sync=true', $url);
+		$this->assertSame('https://x.test/a/b?number=%2B14155550100&flag=true&off=false&n=0', $url);
+		$this->assertSame('https://x.test/a', Transport::buildUrl('https://x.test', 'a'));
 	}
 
-	public function testBuildUrlEncodesPlusInPhoneNumbers(): void
+	public function testServiceTimeoutHeaderOnlyOnWaitingEndpoints(): void
 	{
-		$url = Transport::buildUrl('https://api.clearance.rest/numbers', '/sms/wait', [ 'number' => '+14155550100' ]);
+		$sandbox = new Sandbox([ Sandbox::json(), Sandbox::json([ 'success' => true, 'types' => [] ]), Sandbox::json() ], [ 'timeout' => 90_000 ]);
 
-		$this->assertSame('https://api.clearance.rest/numbers/sms/wait?number=%2B14155550100', $url);
+		$sandbox->client->account->balance();
+		$this->assertFalse($sandbox->request()->hasHeader('X-Service-Timeout'));
+
+		$sandbox->client->captchas->types();
+		$this->assertFalse($sandbox->request()->hasHeader('X-Service-Timeout'));
+
+		$sandbox->client->numbers->waitForSms('+14155550100');
+		$this->assertSame('90000', $sandbox->request()->getHeaderLine('X-Service-Timeout'));
 	}
 
-	public function testSendsServiceTimeoutAndApiKeyHeaders(): void
+	public function testPerCallTimeoutOverridesDefaultAndSetsClientDeadline(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true ])) ]);
-		$transport = new Transport($recorder->client, 'cr_live_test');
+		$sandbox = new Sandbox([ Sandbox::json() ], [ 'timeout' => 90_000, 'grace_ms' => 5_000 ]);
+		$sandbox->client->numbers->waitForSms('+14155550100', timeout: 30_000);
 
-		$transport->send('https://api.clearance.rest/numbers/list', [ 'timeout' => 5000, 'service' => 'numbers' ]);
-
-		$request = $recorder->lastRequest();
-		$this->assertSame('5000', $request->getHeaderLine('X-Service-Timeout'));
-		$this->assertSame('cr_live_test', $request->getHeaderLine('X-API-Key'));
+		$this->assertSame('30000', $sandbox->request()->getHeaderLine('X-Service-Timeout'));
+		$this->assertEqualsWithDelta(35.0, $sandbox->options()['timeout'], 0.001);
 	}
 
-	public function testApiKeyOmittedWhenNull(): void
+	public function testNonWaitingEndpointsUseRequestTimeoutAsDeadline(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true ])) ]);
-		$transport = new Transport($recorder->client, null);
+		$sandbox = new Sandbox([ Sandbox::json() ], [ 'request_timeout' => 8_000 ]);
+		$sandbox->client->account->balance();
 
-		$transport->send('https://api.clearance.rest/numbers/list');
-
-		$this->assertFalse($recorder->lastRequest()->hasHeader('X-API-Key'));
+		$this->assertEqualsWithDelta(8.0, $sandbox->options()['timeout'], 0.001);
 	}
 
-	public function testDefaultTimeoutAppliedWhenNoneGiven(): void
+	public function testRejectsNonPositivePerCallTimeout(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true ])) ]);
-		$transport = new Transport($recorder->client, null, defaultTimeoutMs: 42_000);
+		$sandbox = new Sandbox();
 
-		$transport->send('https://api.clearance.rest/numbers/list');
-
-		$this->assertSame('42000', $recorder->lastRequest()->getHeaderLine('X-Service-Timeout'));
+		$this->expectException(\InvalidArgumentException::class);
+		$sandbox->client->numbers->waitForSms('+14155550100', timeout: 0);
 	}
 
-	public function testPostSendsJsonBody(): void
+	public function testClientDeadlineMapsToRequestTimeoutException(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true ])) ]);
-		$transport = new Transport($recorder->client, null);
+		$sandbox = new Sandbox([ new ConnectException('cURL error 28: Operation timed out after 1000 milliseconds', new Request('GET', 'https://x.test')) ]);
 
-		$transport->send('https://api.clearance.rest/numbers/release', [
-			'method' => 'POST',
-			'body' => [ 'sid' => 'uuid-1' ],
-		]);
-
-		$request = $recorder->lastRequest();
-		$this->assertSame('POST', $request->getMethod());
-		$this->assertSame('application/json', $request->getHeaderLine('content-type'));
-		$this->assertSame([ 'sid' => 'uuid-1' ], json_decode((string) $request->getBody(), true));
+		$this->expectException(RequestTimeoutException::class);
+		$sandbox->client->account->balance();
 	}
 
-	public function testServiceTimeoutBodyThrowsChallengeTimeoutException(): void
+	public function testConnectionFailureMapsToNetworkException(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => false, 'error' => 'timeout' ])) ]);
-		$transport = new Transport($recorder->client, null);
-
-		$this->expectException(ChallengeTimeoutException::class);
-		$transport->send('https://api.clearance.rest/numbers/sms/wait');
-	}
-
-	public function testHttpErrorStatusThrowsChallengeRequestExceptionWithStatus(): void
-	{
-		$recorder = new RecordingClient([ new Response(404, [], json_encode([ 'error' => 'account not found' ])) ]);
-		$transport = new Transport($recorder->client, null);
+		$sandbox = new Sandbox([ new ConnectException('cURL error 6: Could not resolve host', new Request('GET', 'https://x.test')) ]);
 
 		try {
-			$transport->send('https://api.clearance.rest/emails/gmail/accounts/disconnect');
-			$this->fail('exception bekleniyordu');
-		} catch (ChallengeRequestException $e) {
-			$this->assertSame(404, $e->getStatus());
-			$this->assertSame('account not found', $e->getMessage());
+			$sandbox->client->account->balance();
+			$this->fail('NetworkException expected.');
+		} catch (NetworkException $e) {
+			$this->assertNotInstanceOf(RequestTimeoutException::class, $e);
+			$this->assertInstanceOf(ConnectException::class, $e->getPrevious());
 		}
 	}
 
-	public function testOperationFailedThrowsChallengeRequestException(): void
+	public function testNonJsonSuccessBodyIsAnApiException(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => false, 'error' => 'boom' ])) ]);
-		$transport = new Transport($recorder->client, null);
+		$sandbox = new Sandbox([ new Response(200, [], '<html>proxy</html>') ]);
 
 		try {
-			$transport->send('https://api.clearance.rest/numbers/release');
-			$this->fail('exception bekleniyordu');
-		} catch (ChallengeRequestException $e) {
-			$this->assertSame('boom', $e->getMessage());
+			$sandbox->client->account->balance();
+			$this->fail('ApiException expected.');
+		} catch (ApiException $e) {
+			$this->assertSame(200, $e->getStatus());
+			$this->assertNull($e->getErrorCode());
 		}
 	}
 
-	public function testConnectExceptionMapsToChallengeTimeoutException(): void
+	public function testNonJsonErrorBodyKeepsStatusAndText(): void
 	{
-		$request = new Request('GET', 'https://api.clearance.rest/numbers/list');
-		$recorder = new RecordingClient([ new ConnectException('could not connect', $request) ]);
-		$transport = new Transport($recorder->client, null);
+		$sandbox = new Sandbox([ new Response(502, [], '<html>Bad Gateway</html>') ]);
 
-		$this->expectException(ChallengeTimeoutException::class);
-		$transport->send('https://api.clearance.rest/numbers/list');
-	}
-
-	public function testSuccessfulResponseReturnsDecodedBody(): void
-	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true, 'numbers' => [] ])) ]);
-		$transport = new Transport($recorder->client, null);
-
-		$out = $transport->send('https://api.clearance.rest/numbers/list');
-
-		$this->assertSame([ 'success' => true, 'numbers' => [] ], $out);
+		try {
+			$sandbox->client->account->balance();
+			$this->fail('ServerException expected.');
+		} catch (\ClearanceRest\Exceptions\ServerException $e) {
+			$this->assertSame(502, $e->getStatus());
+			$this->assertStringContainsString('Bad Gateway', $e->getMessage());
+			$this->assertSame('<html>Bad Gateway</html>', $e->getBody());
+		}
 	}
 }

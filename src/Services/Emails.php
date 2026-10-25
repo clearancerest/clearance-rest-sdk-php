@@ -2,337 +2,293 @@
 
 namespace ClearanceRest\Services;
 
-use ClearanceRest\Exceptions\ChallengeRequestException;
-use ClearanceRest\Exceptions\Internal\WaitNoCodeException;
 use ClearanceRest\Query;
-use ClearanceRest\Transport;
 
-final class Emails
+/**
+ * E-postalar (`/emails`): bekleme, ekler, posta kutusu envanteri, OAuth bağlantısı, Cloudflare
+ * adresleri ve yetkilendirme linkleri.
+ */
+final class Emails extends Service
 {
-	private const OAUTH_PROVIDERS = [ 'gmail', 'outlook' ];
-	private const DISCONNECT_PROVIDERS = [ 'gmail', 'outlook', 'cloudflare' ];
-
-	public function __construct(
-		private readonly Transport $transport,
-		private readonly string $baseUrl,
-	) {
-	}
+	protected const SERVICE = 'emails';
 
 	/**
-	 * @param string[] $allowed
-	 */
-	private function requireProvider(string $emailProvider, array $allowed = self::OAUTH_PROVIDERS): string
-	{
-		if (!in_array($emailProvider, $allowed, true)) {
-			$names = implode(' or ', array_map(static fn (string $name) => "'{$name}'", $allowed));
-			throw new ChallengeRequestException("emailProvider must be {$names}, got: {$emailProvider}", service: 'emails');
-		}
-
-		return $emailProvider;
-	}
-
-	/**
-	 * Eşleşen bir e-posta gelene kadar senkron olarak bekler.
+	 * Filtrelere uyan en yeni e-postayı bekler (`GET /emails/wait`). Eşleşen bir e-posta zaten
+	 * geldiyse hemen döner. Teslim edilen her e-posta bir kez ücretlendirilir (`price`, `balance`).
+	 * Süre dolarsa `WaitTimeoutException` fırlar.
 	 *
-	 * Süre dolarsa `ChallengeTimeoutException` fırlatır. Bir `codeRegex` verildiyse
-	 * ve eşleşen e-postadan kod çıkarılamadıysa `ChallengeNoResultException` fırlatır
-	 * (`requireCode: false` ile kapatılabilir — o zaman `code: null` içeren gövde döner).
-	 *
-	 * @param string|null $emailAccount alıcı e-posta adresi
-	 * @param string|null $emailSender gönderici e-posta adresi
-	 * @param int|null $timestamp bu andan sonra gelen e-postalar dikkate alınır
-	 * @param string|null $matchRegex e-posta içeriği filtresi
-	 * @param string|null $codeRegex e-posta içeriğinden kod çıkarma regex'i
-	 * @param bool $requireCode `codeRegex` verildiyse kod zorunlu mu
-	 * @return array<string, mixed>
+	 * @param string|null $emailAccount yalnızca bu adrese gelenler
+	 * @param string|null $emailSender yalnızca bu adresten gelenler
+	 * @param int|string|null $timestamp bu andan itibaren gelenler (saniye, milisaniye ya da mikrosaniye)
+	 * @param string|null $matchRegex yalnızca metni, HTML'i ya da konusu eşleşenler
+	 * @param string|null $codeRegex değer çıkarır (ilk yakalama grubu, yoksa tüm eşleşme) -> `code`
+	 * @param bool|null $markAsRead yanıttan sonra e-postayı okundu işaretler (proje ayarı ve posta kutusu izni gerekir); yanıttaki `mark_as_read` sonucu bildirir
+	 * @param int|null $timeout bekleme süresi (ms); yoksa istemcinin `timeout` değeri
+	 * @return array<string, mixed> `id`, `code`, `from`, `to`, `subject`, `text`, `html`, `headers`, `attachments`, `price`, `balance`, ...
 	 */
 	public function wait(
 		?string $emailAccount = null,
 		?string $emailSender = null,
-		?int $timestamp = null,
+		int|string|null $timestamp = null,
 		?string $matchRegex = null,
 		?string $codeRegex = null,
-		bool $requireCode = true,
+		?bool $markAsRead = null,
 		?int $timeout = null,
 	): array {
-		$params = array_filter([
+		return $this->call('wait', 'GET', '/emails/wait', Query::present([
 			'email_account' => $emailAccount,
 			'email_sender' => $emailSender,
 			'timestamp' => $timestamp,
 			'match_regex' => $matchRegex,
 			'code_regex' => $codeRegex,
-		], static fn ($v) => $v !== null);
-
-		$url = Transport::buildUrl($this->baseUrl, '/get-email', $params);
-
-		$needCode = $codeRegex !== null && $requireCode;
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.wait' ],
-			'rules' => $needCode
-				? [
-					[ static fn ($d) => $d === null || ($d['code'] ?? null) === null || $d['code'] === '', WaitNoCodeException::class ],
-					[ static fn () => true, 'ok' ],
-				]
-				: null,
-		]);
+			'mark_as_read' => $markAsRead,
+		]), waits: true, timeout: $timeout);
 	}
 
 	/**
-	 * `/{email_provider}/oauth/start`'ı sunucu-sunucu çağırır ve kullanıcının tarayıcısının
-	 * yönlendirileceği consent URL'ini döner. `clientState` opaktır — callback'te
-	 * (hem front-channel query'de hem de `oauthResult`'ın gövdesinde) aynen geri gelir;
-	 * çağıran bunu hangi oturuma/kullanıcıya ait olduğunu doğrulamak için kullanabilir.
+	 * Projenin bir e-postasının ek dosyasını indirir (`GET /emails/attachments/{key}`); `key`
+	 * `wait` yanıtındaki `attachments[].key` değeridir.
 	 *
-	 * @param string $emailProvider 'gmail' | 'outlook' (Zorunlu)
-	 * @param string $returnUrl OAuth tamamlandığında dönülecek URL (Zorunlu)
-	 * @param string $clientState opak durum değeri (Zorunlu)
-	 * @return array<string, mixed>
+	 * @return array{content: string, content_type: string|null, headers: array<string, string>}
 	 */
-	public function oauthStart(string $emailProvider, string $returnUrl, string $clientState, ?int $timeout = null): array
+	public function getAttachment(string $key): array
 	{
-		$emailProvider = $this->requireProvider($emailProvider);
-
-		$url = Transport::buildUrl($this->baseUrl, "/{$emailProvider}/oauth/start", [
-			'return_url' => $returnUrl,
-			'client_state' => $clientState,
-		]);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.oauth_start', 'email_provider' => $emailProvider ],
-			'meta' => [ 'email_provider' => $emailProvider ],
-		]);
+		return $this->call('get_attachment', 'GET', '/emails/attachments/' . $this->segment($key, 'key'), raw: true);
 	}
 
 	/**
-	 * `/{email_provider}/oauth/callback`'ten sonra üretilen tek kullanımlık `token`'ı
-	 * sunucu-sunucu teyit eder. Token ilk okunuşta silinir — bir callback isteği
-	 * başına yalnızca bir kez çağrılmalıdır.
-	 *
-	 * @param string $emailProvider 'gmail' | 'outlook' (Zorunlu)
-	 * @param string $token `oauth/callback`'in ürettiği tek kullanımlık token (Zorunlu)
-	 * @return array<string, mixed>
-	 */
-	public function oauthResult(string $emailProvider, string $token, ?int $timeout = null): array
-	{
-		$emailProvider = $this->requireProvider($emailProvider);
-
-		$url = Transport::buildUrl($this->baseUrl, "/{$emailProvider}/oauth/result", [ 'token' => $token ]);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.oauth_result', 'email_provider' => $emailProvider ],
-			'meta' => [ 'email_provider' => $emailProvider ],
-		]);
-	}
-
-	/**
-	 * Bu tenant için bağlı tüm hesapları (`emailProvider`'a göre gmail veya outlook)
-	 * listeler (`GET /{email_provider}/accounts`). Token'lar asla dönmez.
-	 *
-	 * @param string $emailProvider 'gmail' | 'outlook' (Zorunlu)
-	 * @return array<string, mixed>
-	 */
-	public function accounts(string $emailProvider, ?int $timeout = null): array
-	{
-		$emailProvider = $this->requireProvider($emailProvider);
-
-		$url = Transport::buildUrl($this->baseUrl, "/{$emailProvider}/accounts");
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.accounts', 'email_provider' => $emailProvider ],
-			'meta' => [ 'email_provider' => $emailProvider ],
-		]);
-	}
-
-	/**
-	 * Bir hesabın watch/subscription'ını durdurur ve kaydını siler
-	 * (`POST /{email_provider}/accounts/disconnect`). Hesap zaten bağlı değilse
-	 * servis `404` döner — bu durumda `ChallengeRequestException` fırlar
-	 * (`getStatus() === 404` ile ayırt edilebilir).
-	 *
-	 * @param string $emailProvider 'gmail' | 'outlook' (Zorunlu)
-	 * @param string $email bağlantısı kesilecek hesabın adresi (Zorunlu)
-	 * @return array<string, mixed>
-	 */
-	public function disconnect(string $emailProvider, string $email, ?int $timeout = null): array
-	{
-		$emailProvider = $this->requireProvider($emailProvider, self::DISCONNECT_PROVIDERS);
-
-		$url = Transport::buildUrl($this->baseUrl, "/{$emailProvider}/accounts/disconnect");
-
-		return $this->transport->send($url, [
-			'method' => 'POST',
-			'body' => [ 'email' => $email ],
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.disconnect', 'email_provider' => $emailProvider ],
-			'meta' => [ 'email_provider' => $emailProvider ],
-		]);
-	}
-
-	/**
-	 * Projeye atanmış `cloudflare` hesabının alan adları (`GET /cloudflare/domains`); adresler
-	 * yalnızca bu alan adlarında eklenebilir. Hesap atanmamışsa liste boştur.
-	 * Yanıt: `['success' => true, 'domains' => ['example.com', ...]]`.
-	 *
-	 * @return array<string, mixed>
-	 */
-	public function listCloudflareDomains(?int $timeout = null): array
-	{
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/cloudflare/domains'), [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.list_cloudflare_domains', 'email_provider' => 'cloudflare' ],
-			'meta' => [ 'email_provider' => 'cloudflare' ],
-		]);
-	}
-
-	/**
-	 * Cloudflare Email Routing adresini projeye ekler (`POST /cloudflare/accounts`). Adresin alan
-	 * adı, projeye atanmış `cloudflare` hesabında tanımlı olmalıdır; adres zaten kayıtlıysa servis
-	 * `409` döner (`ChallengeRequestException`, `getStatus() === 409`).
-	 * Yanıt: `['success' => true, 'account' => [...]]`.
-	 *
-	 * @param string $email eklenecek adres (Zorunlu)
-	 * @return array<string, mixed>
-	 */
-	public function addCloudflareAddress(string $email, ?int $timeout = null): array
-	{
-		$url = Transport::buildUrl($this->baseUrl, '/cloudflare/accounts');
-
-		return $this->transport->send($url, [
-			'method' => 'POST',
-			'body' => [ 'email' => $email ],
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.add_cloudflare_address', 'email_provider' => 'cloudflare' ],
-			'meta' => [ 'email_provider' => 'cloudflare' ],
-		]);
-	}
-
-	/**
-	 * Projenin tüm e-posta hesaplarını süzer (`GET /accounts`): Gmail, Outlook ve Cloudflare
-	 * adresleri tek listede, cursor sayfalı. Yanıt: `['accounts' => [...], 'next_cursor' => ?string]`;
-	 * token alanları asla dönmez. `accounts()` provider başına liste verir, bu uç hepsini birleştirir.
+	 * Projenin Gmail, Outlook ve Cloudflare adresleri, yeni önce (`GET /emails/accounts`). Durum
+	 * filtresi yükleme sonrası uygulandığından sayfa `limit`'ten az öğe içerebilir; liste
+	 * `next_cursor` `null` olunca biter.
 	 *
 	 * @param string|string[]|null $status `CONNECTED`, `RENEWING`, `REAUTH_REQUIRED`
 	 * @param string|string[]|null $emailProvider `gmail`, `outlook`, `cloudflare`
-	 * @param string|null $email tam eşleşme
-	 * @param array<string, string>|null $metadata `['owner_id' => 'org_1']` → `metadata.owner_id=org_1`
-	 * @param string|string[]|null $metadataAbsent bu metadata anahtarlarını taşımayanlar
-	 * @param int|null $limit 1-200
-	 * @param string|null $cursor önceki yanıtın `next_cursor`'ı
-	 * @return array<string, mixed>
+	 * @param string|null $email tam eşleşme (büyük/küçük harf duyarsız)
+	 * @param array<string, scalar>|null $metadata `['owner_id' => 'org_1']` -> `metadata.owner_id=org_1`
+	 * @param string|string[]|null $metadataAbsent bu metadata anahtarları olmayan hesaplar
+	 * @return array<string, mixed> `accounts[]`, `next_cursor`
 	 */
-	public function searchAccounts(
-		array|string|null $status = null,
-		array|string|null $emailProvider = null,
+	public function listAccounts(
+		string|array|null $status = null,
+		string|array|null $emailProvider = null,
 		?string $email = null,
 		?array $metadata = null,
-		array|string|null $metadataAbsent = null,
+		string|array|null $metadataAbsent = null,
 		?int $limit = null,
 		?string $cursor = null,
-		?int $timeout = null,
 	): array {
-		$params = [
+		return $this->call('list_accounts', 'GET', '/emails/accounts', Query::present([
 			'status' => Query::csv($status),
 			'email_provider' => Query::csv($emailProvider),
 			'email' => $email,
 			'limit' => $limit,
 			'cursor' => $cursor,
 			...Query::metadata($metadata, $metadataAbsent),
-		];
-
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/accounts', $params), [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.search_accounts' ],
-		]);
+		]));
 	}
 
 	/**
-	 * `searchAccounts`'u sayfalar arasında hesap hesap dolaşır; cursor'ı kendisi yönetir.
+	 * `listAccounts`'u sayfalar arasında hesap hesap dolaşır.
 	 *
 	 * @param string|string[]|null $status
 	 * @param string|string[]|null $emailProvider
-	 * @param array<string, string>|null $metadata
+	 * @param array<string, scalar>|null $metadata
 	 * @param string|string[]|null $metadataAbsent
 	 * @return \Generator<int, array<string, mixed>>
 	 */
 	public function iterateAccounts(
-		array|string|null $status = null,
-		array|string|null $emailProvider = null,
+		string|array|null $status = null,
+		string|array|null $emailProvider = null,
 		?string $email = null,
 		?array $metadata = null,
-		array|string|null $metadataAbsent = null,
+		string|array|null $metadataAbsent = null,
 		?int $limit = null,
 		?string $cursor = null,
-		?int $timeout = null,
 	): \Generator {
 		yield from Query::paginate(
-			fn (?string $next) => $this->searchAccounts($status, $emailProvider, $email, $metadata, $metadataAbsent, $limit, $next, $timeout),
+			fn (?string $next) => $this->listAccounts($status, $emailProvider, $email, $metadata, $metadataAbsent, $limit, $next),
 			'accounts',
 			$cursor,
 		);
 	}
 
 	/**
-	 * Tek hesap (`GET /accounts/:email`). Yanıt: `['account' => [...]]`; `account['version']`
-	 * metadata sürümüdür.
+	 * Tek posta kutusu (`GET /emails/accounts/{email}`).
 	 *
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `account`
 	 */
-	public function getAccount(string $email, ?int $timeout = null): array
+	public function getAccount(string $email): array
 	{
-		if ($email === '') {
-			throw new ChallengeRequestException('email is required.', service: 'emails');
-		}
-
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/accounts/' . rawurlencode($email)), [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.get_account' ],
-		]);
+		return $this->call('get_account', 'GET', '/emails/accounts/' . $this->segment($email, 'email'));
 	}
 
 	/**
-	 * Hesabın projeye özel metadata'sını JSON Merge Patch ile günceller (`PATCH /accounts/:email`):
-	 * verilen anahtarlar birleştirilir, değeri `null` olan silinir. `$ifMatch` verilirse yalnızca güncel
-	 * `version` ile eşleşirse uygulanır; aksi halde `ChallengePreconditionException` (HTTP 412,
-	 * `getCurrentVersion()`) fırlar.
+	 * Posta kutusunun metadata'sını günceller (`PATCH /emails/accounts/{email}`, JSON Merge Patch):
+	 * verilen anahtarlar birleştirilir, değeri `null` olan silinir. `$ifMatch` verilirse yalnızca sürüm
+	 * eşleşiyorsa uygulanır, aksi halde `PreconditionFailedException` (412) fırlar.
 	 *
-	 * @param array<string, mixed> $metadata merge patch (≤ 16 KB, ≤ 5 seviye)
-	 * @param int|string|null $ifMatch beklenen metadata sürümü (`3` ya da `'"3"'`)
-	 * @return array<string, mixed> `['account' => [...]]`
+	 * @param array<string, mixed> $metadata
+	 * @param int|string|null $ifMatch beklenen `metadata_version` (`3`, `'"3"'` ya da `'*'`)
+	 * @return array<string, mixed> `account`
 	 */
-	public function updateAccountMetadata(string $email, array $metadata, int|string|null $ifMatch = null, ?int $timeout = null): array
+	public function updateAccountMetadata(string $email, array $metadata, int|string|null $ifMatch = null): array
 	{
-		if ($email === '') {
-			throw new ChallengeRequestException('email is required.', service: 'emails');
-		}
+		return $this->call(
+			'update_account_metadata',
+			'PATCH',
+			'/emails/accounts/' . $this->segment($email, 'email'),
+			body: [ 'metadata' => Query::object($metadata) ],
+			headers: Query::ifMatch($ifMatch),
+		);
+	}
 
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/accounts/' . rawurlencode($email)), [
-			'method' => 'PATCH',
-			'body' => [ 'metadata' => Query::object($metadata) ],
-			'headers' => Query::ifMatch($ifMatch),
-			'timeout' => $timeout,
-			'service' => 'emails',
-			'labels' => [ 'op' => 'emails.update_account_metadata' ],
-		]);
+	/**
+	 * Posta kutusunu projeden çıkarır ve bildirimleri durdurur (`POST /emails/accounts/{email}/disconnect`).
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function disconnectAccount(string $email): array
+	{
+		return $this->call('disconnect_account', 'POST', '/emails/accounts/' . $this->segment($email, 'email') . '/disconnect');
+	}
+
+	/**
+	 * Gmail ya da Outlook bağlantısını başlatır (`GET /emails/{email_provider}/oauth/start`).
+	 * Backend'inizden çağırın ve kullanıcının tarayıcısını dönen `authorize_url`'e yönlendirin;
+	 * onay ekranından sonra tarayıcı `result_token` ve `client_state` ile `returnUrl`'e döner.
+	 *
+	 * @param string $emailProvider `gmail` | `outlook`
+	 * @param string $returnUrl onay sonrası dönülecek URL; origin'i projenin izinli dönüş origin'lerinde olmalı
+	 * @param string|null $clientState `returnUrl`'e ve sonuca aynen eklenen opak değer
+	 * @return array<string, mixed> `authorize_url`
+	 */
+	public function oauthStart(string $emailProvider, string $returnUrl, ?string $clientState = null): array
+	{
+		return $this->call(
+			'oauth_start',
+			'GET',
+			'/emails/' . $this->segment($emailProvider, 'emailProvider') . '/oauth/start',
+			Query::present([ 'return_url' => $returnUrl, 'client_state' => $clientState ]),
+		);
+	}
+
+	/**
+	 * Bağlantı sonucunu okur (`GET /emails/{email_provider}/oauth/result`). Token tek kullanımlıktır
+	 * ve tarayıcı döndükten 10 dakika sonra geçersiz olur. Başarısız bağlantı da başarılı bir
+	 * okumadır: `status: "failed"` ve `error` kodu döner.
+	 *
+	 * @param string $emailProvider `gmail` | `outlook`
+	 * @param string $token `return_url`'e eklenen `result_token`
+	 * @return array<string, mixed> `status`, `email`, `email_provider`, `error`, `client_state`
+	 */
+	public function oauthResult(string $emailProvider, string $token): array
+	{
+		return $this->call(
+			'oauth_result',
+			'GET',
+			'/emails/' . $this->segment($emailProvider, 'emailProvider') . '/oauth/result',
+			[ 'token' => $token ],
+		);
+	}
+
+	/**
+	 * Cloudflare adresleri için kullanılabilir alan adları (`GET /emails/cloudflare/domains`).
+	 *
+	 * @return array<string, mixed> `domains[]`
+	 */
+	public function cloudflareDomains(): array
+	{
+		return $this->call('cloudflare_domains', 'GET', '/emails/cloudflare/domains');
+	}
+
+	/**
+	 * Proje için bir Cloudflare adresi ekler (`POST /emails/cloudflare/accounts`); yetkilendirme gerekmez.
+	 * Adres `cloudflareDomains()` alan adlarından birinde olmalıdır.
+	 *
+	 * @return array<string, mixed> `account`
+	 */
+	public function createCloudflareAccount(string $email): array
+	{
+		return $this->call('create_cloudflare_account', 'POST', '/emails/cloudflare/accounts', body: [ 'email' => $email ]);
+	}
+
+	/**
+	 * Yetkilendirme linki oluşturur (`POST /emails/auth-links`): herkesin hesap açmadan projeye Gmail
+	 * ya da Outlook posta kutusu bağlamasını sağlayan, süreli herkese açık link. Ücretsizdir.
+	 *
+	 * @param int|null $expiresIn geçerlilik süresi (saniye; 3600-2592000, varsayılan 604800)
+	 * @param int|null $maxUses en çok kaç bağlantı (varsayılan 1, 0 = sınırsız)
+	 * @param string[]|null $providers `gmail`, `outlook`
+	 * @param string|null $locale `en` | `tr`
+	 * @param string|null $returnUrl bağlantı sonrası dönülecek URL (projenin izinli dönüş origin'lerinde)
+	 * @param array<string, mixed>|null $metadata bağlanan her posta kutusunun metadata'sına yazılır ve `email_account.connected` olayında gelir
+	 * @param array{name?: string, logo_url?: string, description?: string, primary_color?: string}|null $branding projenin varsayılan görünümünü alan alan ezer
+	 * @return array<string, mixed> `id`, `url`, `status`, `expires_at`, `max_uses`, `use_count`, ...
+	 */
+	public function createAuthLink(
+		?int $expiresIn = null,
+		?int $maxUses = null,
+		?array $providers = null,
+		?string $locale = null,
+		?string $returnUrl = null,
+		?array $metadata = null,
+		?array $branding = null,
+	): array {
+		return $this->call('create_auth_link', 'POST', '/emails/auth-links', body: Query::present([
+			'expires_in' => $expiresIn,
+			'max_uses' => $maxUses,
+			'providers' => $providers,
+			'locale' => $locale,
+			'return_url' => $returnUrl,
+			'metadata' => $metadata === null ? null : Query::object($metadata),
+			'branding' => $branding === null ? null : Query::object($branding),
+		]) ?: new \stdClass());
+	}
+
+	/**
+	 * Yetkilendirme linkleri (`GET /emails/auth-links`).
+	 *
+	 * @param string|string[]|null $status `active`, `expired`, `revoked`, `exhausted`
+	 * @return array<string, mixed> `links[]`, `next_cursor`
+	 */
+	public function listAuthLinks(string|array|null $status = null, ?int $limit = null, ?string $cursor = null): array
+	{
+		return $this->call('list_auth_links', 'GET', '/emails/auth-links', Query::present([
+			'status' => Query::csv($status),
+			'limit' => $limit,
+			'cursor' => $cursor,
+		]));
+	}
+
+	/**
+	 * `listAuthLinks`'i sayfalar arasında link link dolaşır.
+	 *
+	 * @param string|string[]|null $status
+	 * @return \Generator<int, array<string, mixed>>
+	 */
+	public function iterateAuthLinks(string|array|null $status = null, ?int $limit = null, ?string $cursor = null): \Generator
+	{
+		yield from Query::paginate(fn (?string $next) => $this->listAuthLinks($status, $limit, $next), 'links', $cursor);
+	}
+
+	/**
+	 * Tek link ve onunla bağlanan posta kutuları (`GET /emails/auth-links/{id}`, `uses[]`).
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function getAuthLink(string $id): array
+	{
+		return $this->call('get_auth_link', 'GET', '/emails/auth-links/' . $this->segment($id));
+	}
+
+	/**
+	 * Linki iptal eder (`DELETE /emails/auth-links/{id}`); link hemen çalışmaz olur, onunla
+	 * bağlanmış posta kutuları bağlı kalır.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function revokeAuthLink(string $id): array
+	{
+		return $this->call('revoke_auth_link', 'DELETE', '/emails/auth-links/' . $this->segment($id));
 	}
 }

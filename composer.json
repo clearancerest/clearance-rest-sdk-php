@@ -1,16 +1,17 @@
 {
     "name": "clearance-rest/sdk",
-    "description": "SDK for clearance.rest services (Captchas, Emails, Numbers, Webhooks)",
+    "description": "PHP SDK for clearance.rest: numbers, emails, captchas, webhooks",
     "type": "library",
-    "version": "4.0.0",
     "license": "MIT",
     "require": {
         "php": "^8.2",
-        "guzzlehttp/guzzle": "^7.8",
-        "inspector-rest/sdk": "dev-main"
+        "guzzlehttp/guzzle": "^7.8"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.0"
+    },
+    "suggest": {
+        "inspector-rest/sdk": "Reports every request's lifecycle to an inspector when an Inspector instance is passed as the \"inspector\" client option"
     },
     "autoload": {
         "psr-4": {
@@ -26,11 +27,5 @@
         "test": "phpunit"
     },
     "minimum-stability": "stable",
-    "prefer-stable": true,
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "https://github.com/inspectorrest/inspector-rest-sdk.git"
-        }
-    ]
+    "prefer-stable": true
 }

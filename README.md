@@ -1,366 +1,325 @@
 # clearance-rest/sdk (PHP)
 
-clearance.rest mikroservisleri (`captchas`, `emails`, `numbers`) ve projenin giden `webhooks` abonelikleri için resmi SDK'lar.
-Bu repo iki bağımsız paket barındırır — aynı REST yüzeyini sarmalarlar, birbirine
-bağımlı değildirler:
+PHP client for [clearance.rest](https://clearance.rest): phone numbers for SMS verification, mailboxes and emails, captcha solving, outbound webhooks and account balance, over one REST API.
 
-- **Node.js** — `node/`, npm paketi `@clearance-rest/sdk`
-- **PHP** — `php/`, Composer paketi `clearance-rest/sdk`
-
----
-
-## Ortak kavramlar
-
-Her iki SDK da aynı servisleri, aynı auth ve timeout sözleşmesiyle sarar.
-
-- **Servisler**: `captchas.resolve` (2captcha/capsolver/nonecap üzerinden, sağlayıcıdan
-  bağımsız contract ile captcha çözümü), `emails.wait` + hesap/OAuth yönetimi, `numbers.wait` + geçici/kalıcı
-  numara kiralama (Twilio, Hero SMS, mobile); numara ve e-posta hesabı **envanteri** (süzülebilir,
-  cursor sayfalı liste, tekil okuma) ve projeye özel **metadata** (iyimser eşzamanlılık kontrolüyle);
-  `webhooks` ile **giden webhook** abonelikleri ve imza doğrulaması.
-- **Base URL**: varsayılan `https://api.clearance.rest/{captchas,emails,numbers,webhooks}`;
-  `CLEARANCE_REST_{CAPTCHAS,EMAILS,NUMBERS,WEBHOOKS}_URL` ile (yerel bir Worker'a
-  yönlendirmek için) ezilebilir.
-- **Auth**: `CLEARANCE_REST_API_KEY` set edilirse her istekte `X-API-Key`
-  header'ı olarak gönderilir; set edilmemişse header hiç eklenmez (servis 401 döner).
-  Anahtar `cr_live_` önekli olup console.clearance.rest'te projenin detayında görünür.
-- **Timeout**: her istek `X-Service-Timeout` (ms) header'ı taşır — servis bu süreyi
-  aşarsa `status: 'timeout'` (captchas) / `{ success: false, error: 'timeout' }`
-  (emails/numbers) ile HTTP 200 döner, SDK bunu bir `ChallengeTimeoutError`/
-  `ChallengeTimeoutException`'a çevirir. İstemci tarafında da bağımsız bir üst sınır
-  vardır (`timeout` + bir pay) — servis ölse ya da ağ sessizce düşse bile istek asla
-  süresiz asılı kalmaz. **Otomatik retry yoktur.**
-- **Hata hiyerarşisi** — her başarısız sonuç tipli bir hata fırlatır, belirsiz bir
-  dönüş değeri (`null`, boş kod) asla vermez:
-
-  | Sınıf | Ne zaman | Ek alanlar |
-  |---|---|---|
-  | Timeout | Sunucu ya da istemci deadline'ı doldu, beklenen şey hiç gelmedi | `waitedMs`, `jobId` |
-  | Provider | Harici sağlayıcı (2captcha/capsolver/nonecap) hata döndürdü / çözemedi | `provider`, `providerCode` (sağlayıcının `error.code`'u) |
-  | NoResult | İstek başarılı ama beklenen değer yok (kod çıkmadı / token yok) | — |
-  | Request | Ağ, HTTP 4xx/5xx (captchas'ta contract ihlali: eksik/tanımsız alan, desteklenmeyen tip/sağlayıcı), geçersiz parametre, çağıran iptali | `status` |
-  | Precondition (Request'in alt sınıfı) | Koşullu metadata güncellemesi reddedildi (HTTP 412): `ifMatch` sürümü güncel değil | `currentVersion` |
-
-  Hepsi ortak bir taban sınıftan türer (Node: `ChallengeError`, PHP:
-  `ChallengeException`) ve `service` (`captchas`/`emails`/`numbers`), `data` (ham
-  yanıt gövdesi) taşır.
-- **Esnek parametreler** (yalnızca Node): hem `camelCase` hem `snake_case` alan
-  adlarını kabul eder. PHP tarafı named argument kullandığı için tek bir isimlendirme
-  (camelCase) yeterlidir.
-
-Her iki SDK da REST yüzeyinin aynı alt kümesini sarar: `captchas.resolve`;
-`emails.wait/oauthStart/oauthResult/accounts/disconnect/listCloudflareDomains/addCloudflareAddress`; `numbers.wait/rent/
-rentCheapest/release/list/countries/services/prices/availables/operators/resend/
-claimToken/claimSocketUrl/downloadApkUrl`; envanter ve metadata: `numbers.search/iterate/get/
-updateMetadata`, `emails.searchAccounts/iterateAccounts/getAccount/updateAccountMetadata`;
-`webhooks.eventTypes/createEndpoint/listEndpoints/getEndpoint/updateEndpoint/deleteEndpoint/
-rotateSecret/testEndpoint/listDeliveries/iterateDeliveries/getDelivery/retryDelivery` ve ağ
-isteği yapmayan `webhooks.verifySignature/constructEvent`. Dış platformların çağırdığı webhook/
-callback uçları (Twilio/Hero SMS/Gmail-Outlook push, mobile verify/me/*) istemciden çağrılmadığı
-için SDK'larda yer almaz; `webhooks` servisi bunlardan farklı olarak projenin KENDİ URL'ine
-yapılan giden teslimleri yönetir.
-
----
-
-## PHP SDK
-
-### Kurulum
-
-Composer, `clearance-rest/sdk`'yı Packagist'te bulamaz — bu repoyu bir VCS reposu
-olarak tanıtman gerekir:
-
-```json
-{
-  "repositories": [
-    { "type": "vcs", "url": "https://github.com/clearancerest/clearance-rest-sdk.git" }
-  ],
-  "require": {
-    "clearance-rest/sdk": "^3.1"
-  }
-}
-```
-
-Repo private olduğu için GitHub erişimi tanımlaman gerekir:
+- PHP 8.2 or newer, Guzzle 7.
+- One client, five services: `numbers`, `emails`, `captchas`, `webhooks`, `account`.
+- Typed exceptions per API error code.
+- Optional request inspector.
 
 ```bash
-composer config github-oauth.github.com <token>
-composer require clearance-rest/sdk:^3.1
+composer require clearance-rest/sdk
 ```
 
-### Özellikler
-
-- **Tek client, dört servis**: `$client->captchas`, `$client->emails`, `$client->numbers`, `$client->webhooks`.
-- **Kesin deadline**: `X-Service-Timeout` header'ı + Guzzle `timeout`/`connect_timeout`
-  (`timeout + graceMs`). Sunucu ölse ya da ağ sessizce düşse bile istek asla süresiz
-  asılı kalmaz — `ChallengeTimeoutException` fırlatılır, otomatik retry yapılmaz.
-- **Enjekte edilebilir HTTP client**: `Client`'a herhangi bir `GuzzleHttp\ClientInterface`
-  verilebilir. Testlerde gerçek ağ isteği atmadan sahte yanıt döndürmek için Guzzle'ın
-  kendi `MockHandler`'ını enjekte et (bkz. aşağıdaki "Testler" bölümü) — Laravel'in
-  `Http::fake()`'i yalnızca `Http::get()/post()` gibi kendi metotlarından geçen istekleri
-  yakalar, `Client`'a enjekte edilen ham bir Guzzle client'ı (ör. `Http::buildClient()`
-  ile üretilse bile) YAKALAMAZ.
-- **Env override**: parametre verilmezse `CLEARANCE_REST_API_KEY` ve
-  `CLEARANCE_REST_{URL,CAPTCHAS_URL,EMAILS_URL,NUMBERS_URL,WEBHOOKS_URL}` ortam değişkenlerine düşer
-  (Node SDK'sıyla aynı isimler).
-
-**Inspector** (PHP): `INSPECTOR_URL` (ve `INSPECTOR_KEY`, `INSPECTOR_MAX_BODY_BYTES`) set edilmişse ya da
-`new Client(inspector: new \InspectorRest\Inspector([...]))` verilirse her isteğin yaşam
-döngüsü Node SDK'sıyla aynı event'ler ve `op` / provider label'larıyla `@inspector-rest/api`'ye bildirilir
-(`service: clearance-rest-sdk`). Çağrı ağacına label eklemek için `InspectorRest\Labels::with([...], fn)`,
-tüm isteklere sabit label için `new Client(labels: [...])`. Event'ler Guzzle middleware'i ile değil
-`Transport` içinde üretilir (enjekte edilen `httpClient`'ın handler yığınına müdahale edilemez).
-`Inspector` kuyruğu process kapanırken otomatik gönderilir; `$inspector->flush()` ile elle de gönderilebilir.
-
-**Node SDK'sından farklar** (Node'a özgü, PHP'de karşılığı yok): `signal` (iptal) parametresi,
-`resolveOutcome`/`stampRequestId`/`flush` yardımcıları, `observer` ve `createClient`'ın `adapter`
-enjeksiyonu. Transport enjeksiyonunun PHP karşılığı zaten vardır: `httpClient`
-(`GuzzleHttp\ClientInterface`). Yeni servis metodlarının tamamı iki SDK'da eşit kapsamdadır.
-
-### Kullanım
+## Quick start
 
 ```php
 use ClearanceRest\Client;
 
-$client = new Client(apiKey: 'cr_live_...');
-// ya da: env CLEARANCE_REST_API_KEY set edilmişse hiç parametre vermeden
-// $client = new Client();
+$client = new Client(['api_key' => 'cr_live_...']);
+
+// Rent a temporary number and wait for the verification SMS.
+$rental = $client->numbers->rent(type: 'temporary', country: 'US', service: 'tg');
+$number = $rental['item']['phone_number'];
+
+$sms = $client->numbers->waitForSms($number, codeRegex: '(\d{5,6})');
+echo $sms['code'];
+
+// Pay-per-use calls return the charged `price` and the remaining `balance`.
+echo $rental['price'], ' / ', $rental['balance'];
 ```
 
-#### Captchas: `resolve`
+## Client options
 
 ```php
-$solution = $client->captchas->resolve(
-    captchaType: 'turnstile',
-    params: [ 'websiteUrl' => 'https://target.example/login', 'websiteKey' => '0x4AAAAAAA...' ],
-    captchaProvider: 'capsolver', // opsiyonel: o tip için varsayılanı (projenin, yoksa global) ezer
-    timeout: 30_000,
-);
-
-echo \ClearanceRest\Services\Captchas::solutionValue($solution); // token (image_to_text'te text); yapısal çözümlerde null
-// $solution = [ 'jobId' => ..., 'captcha_type' => 'turnstile', 'captcha_provider' => 'capsolver', 'status' => 'solved', 'solution' => [ 'token' => ... ] ]
+$client = new Client([
+    'api_key'         => 'cr_live_...',                  // or CLEARANCE_REST_API_KEY
+    'base_url'        => 'https://api.clearance.rest',   // or CLEARANCE_REST_BASE_URL
+    'headers'         => ['X-Request-Source' => 'cron'], // sent with every request
+    'timeout'         => 120_000,                        // default wait time, ms
+    'request_timeout' => 30_000,                         // deadline of non-waiting calls, ms
+    'grace_ms'        => 15_000,                         // client deadline margin on waiting calls, ms
+    'http_client'     => $guzzleClient,                  // any GuzzleHttp\ClientInterface
+    'inspector'       => $inspector,                     // optional, see below
+    'labels'          => ['env' => 'prod'],              // inspector labels for every request
+]);
 ```
 
-`params` tipe özel contract alanlarıdır (camelCase ya da snake_case; bkz. captchas `API.md`).
-`solutionValue` yalnızca `solution.token ?? solution.text` verir; yapısal çözümlerde
-(`geetest_*`, cookie üreten tipler, `coordinates`) `$solution['solution']`'ı doğrudan okuyun.
+Every option is optional. With no options `new Client()` reads `CLEARANCE_REST_API_KEY` and `CLEARANCE_REST_BASE_URL` from the environment. Explicit options win over the environment.
 
-Başarısız her sonuçta tipli bir exception **fırlatır**: süre dolarsa
-`ChallengeTimeoutException`, sağlayıcı çözemezse `ChallengeProviderException`, yanıtta
-`solution` yoksa `ChallengeNoResultException`, contract ihlalinde (HTTP 400)
-`ChallengeRequestException`.
+- **Authentication.** The key is sent as `X-API-Key`. If `headers` contains an `Authorization` header, `api_key` is not required. Without either, the constructor throws `InvalidArgumentException`.
+- **Headers.** Every request carries `X-Client: sdk-php`; it cannot be overridden.
+- **Waiting calls.** `numbers->waitForSms`, `emails->wait` and `captchas->resolve` keep the request open until a result arrives. They send `X-Service-Timeout` (milliseconds) with the value of the per-call `timeout:` argument, or the `timeout` option when omitted. The client gives up `grace_ms` after the server would, with a `RequestTimeoutException`, so a call never hangs forever. Other calls use `request_timeout` as their deadline.
+- **No automatic retries.** A failed call throws; retrying is your decision.
 
-#### Emails: `wait` ve hesap/OAuth yönetimi
+Per-call timeouts:
 
 ```php
+$sms = $client->numbers->waitForSms($number, timeout: 60_000);
+```
+
+## Numbers
+
+```php
+// Catalog
+$client->numbers->catalogCountries('temporary');                       // type: temporary | monthly
+$client->numbers->catalogServices('US');
+$client->numbers->catalogOperators('US');
+$client->numbers->catalogPrices('temporary', 'US', service: 'tg');     // your price, not a cost
+$client->numbers->catalogAvailable('US', lineType: 'local', areaCode: '415');
+
+// Rent
+$client->numbers->rent(type: 'temporary', country: 'US', service: 'tg', maxPrice: 0.5, metadata: ['order' => 'o1']);
+$client->numbers->rent(type: 'monthly', country: 'US', phoneNumber: '+14155550100');
+
+// Inventory
+$page = $client->numbers->listItems(status: ['ACTIVE'], type: 'temporary', metadata: ['order' => 'o1'], limit: 50);
+foreach ($client->numbers->iterateItems(status: 'ACTIVE') as $item) { /* every page, one item at a time */ }
+$item = $client->numbers->getItem($id)['item'];
+
+// Metadata is a JSON Merge Patch: set keys are merged, null removes a key.
+$client->numbers->updateItemMetadata($id, ['owner' => 'org_1', 'old' => null], ifMatch: $item['metadata_version']);
+
+// Release (temporary numbers released before any SMS are refunded) and resend
+$client->numbers->releaseItem($id);
+$client->numbers->resendItem($id);
+
+// Wait for an SMS
+$sms = $client->numbers->waitForSms('+14155550100', sender: 'Service', timestamp: time(), matchRegex: 'code', codeRegex: '(\d{6})');
+```
+
+## Emails
+
+```php
+// Wait for an email; `mark_as_read` in the response tells whether marking was scheduled.
 $email = $client->emails->wait(
-    emailAccount: 'kullanici@domain.com',
-    matchRegex: 'Doğrulama',
-    codeRegex: '\d{6}',
-    timeout: 45_000,
+    emailAccount: 'me@example.com',
+    emailSender: 'noreply@example.com',
+    codeRegex: '(\d{6})',
+    markAsRead: true,
 );
-echo $email['code'];
+echo $email['code'], $email['subject'];
 
-// Gmail/Outlook bağlama akışı
-$authorizeUrl = $client->emails->oauthStart('gmail', 'https://panel.example/callback', 'opak-durum-degeri')['authorize_url'];
-$result = $client->emails->oauthResult('gmail', $token);
-$accounts = $client->emails->accounts('gmail')['accounts'];
+// Attachments (keys come from $email['attachments'])
+$file = $client->emails->getAttachment($email['attachments'][0]['key']);
+file_put_contents('attachment.bin', $file['content']);
 
-try {
-    $client->emails->disconnect('gmail', 'a@b.com');
-} catch (\ClearanceRest\Exceptions\ChallengeRequestException $e) {
-    if ($e->getStatus() !== 404) throw $e; // 404 = zaten bağlı değildi, idempotent kabul et
-}
+// Mailboxes
+$client->emails->listAccounts(status: 'CONNECTED', emailProvider: ['gmail', 'outlook']);
+foreach ($client->emails->iterateAccounts() as $account) {}
+$client->emails->getAccount('me@example.com');
+$client->emails->updateAccountMetadata('me@example.com', ['team' => 'a'], ifMatch: 3);
+$client->emails->disconnectAccount('me@example.com');
 
-// Projeye atanmış Cloudflare hesabının alan adları (hesap atanmamışsa boş liste)
-$domains = $client->emails->listCloudflareDomains()['domains'];
+// Connect a Gmail or Outlook mailbox: send the user's browser to authorize_url.
+$start = $client->emails->oauthStart('gmail', returnUrl: 'https://app.example.com/connected', clientState: $sessionId);
+// ... the browser returns to returnUrl with ?result_token=...&client_state=...
+$result = $client->emails->oauthResult('gmail', $_GET['result_token']);  // single use
 
-// Cloudflare Email Routing adresi: alan adı projenin cloudflare hesabında tanımlı olmalı,
-// adres zaten kayıtlıysa servis 409 döner. Kaldırmak için `disconnect('cloudflare', ...)`.
-$account = $client->emails->addCloudflareAddress('inbox@example.com')['account'];
-$client->emails->disconnect('cloudflare', 'inbox@example.com');
+// Cloudflare addresses
+$domains = $client->emails->cloudflareDomains()['domains'];
+$client->emails->createCloudflareAccount('inbox@' . $domains[0]);
+
+// Authorization links: let anyone connect a mailbox without an account.
+$link = $client->emails->createAuthLink(expiresIn: 86400, maxUses: 1, providers: ['gmail'], metadata: ['customer' => 'c1']);
+echo $link['url'];
+$client->emails->listAuthLinks(status: 'active');
+$client->emails->getAuthLink($link['id']);   // includes the mailboxes connected with it
+$client->emails->revokeAuthLink($link['id']);
 ```
 
-#### Numbers: `wait` / `rent` / `release` / `list`
+## Captchas
 
 ```php
-$number = $client->numbers->rent(service: 'tg', country: 6, maxPrice: 0.3, timeout: 15_000)['number'];
+$result = $client->captchas->resolve('turnstile', [
+    'website_url' => 'https://example.com',
+    'website_key' => '0x4AAA...',
+]);
 
-$sms = $client->numbers->wait(number: $number['phoneNumber'], codeRegex: '\d{4,6}', timeout: 120_000);
+match ($result['status']) {
+    'solved'  => $token = $result['solution']['token'],
+    'failed'  => throw new RuntimeException($result['error']['message']),
+    'timeout' => null, // no solution within the wait time; not charged
+};
 
-$client->numbers->release(sid: $number['sid']);
+// Solve hCaptcha in a real browser
+$client->captchas->resolve('hcaptcha', ['website_url' => '...', 'website_key' => '...'], mode: 'browser');
 
-$numbers = $client->numbers->list(sync: true)['numbers'];
-
-// Twilio
-$client->numbers->rent(numberProvider: 'twilio', phoneNumbers: ['+14155550100']);
-$client->numbers->availables(country: 'US', sms: true);
+// Supported types, their fields, solution fields and the price of 1000 solutions
+$client->captchas->types();
 ```
 
-#### Numbers: referans veri + Hero SMS/mobile
+`resolve` returns the response, which carries its own `status`: `solved` (charged), `failed` or `timeout` (not charged). Only HTTP errors and error envelopes throw. The body is closed: unknown fields are rejected with `ValidationException`. `mode: 'browser'` throws `ProviderUnavailableException` when no browser worker is connected.
+
+## Webhooks
+
+Subscribe a URL of yours to events; deliveries are signed HTTP POSTs.
 
 ```php
-$countries = $client->numbers->countries()['countries'];               // numberProvider: 'herosms'
-$services  = $client->numbers->services(country: 6)['services'];
-$prices    = $client->numbers->prices(country: 6, service: 'afp')['prices'];
-$operators = $client->numbers->operators(country: 6)['operators'];
+$types = $client->webhooks->eventTypes();
+$created = $client->webhooks->createEndpoint('https://app.example.com/hooks', ['number.*', 'email.received']);
+$secret = $created['endpoint']['secret'];            // returned only here and by rotateSecret
 
-$cheapest = $client->numbers->rentCheapest(service: 'tg', country: 6); // { success, number }
+$client->webhooks->listEndpoints();
+$client->webhooks->getEndpoint($id);
+$client->webhooks->updateEndpoint($id, eventTypes: ['*'], enabled: true);  // enabled: true re-enables an auto-disabled endpoint
+$client->webhooks->rotateSecret($id);                // the previous secret stops working at once
+$client->webhooks->testEndpoint($id);                // queues a webhook.test event; returns delivery_id
+$client->webhooks->deleteEndpoint($id);
 
-$client->numbers->resend(sid: $number['sid']); // Hero SMS'ten SMS'i tekrar iste
-
-$claim = $client->numbers->claimToken(label: 'agency-1'); // { token, expires_at, qr_payload }
-// 60 sn'lik tek kullanımlık bilet alır (HTTP isteği yapar); URL API anahtarını taşımaz, tarayıcıya verilebilir
-$socketUrl = $client->numbers->claimSocketUrl(label: 'agency-1'); // wss://...?mobile_claim_ticket=...
-$apkUrl = $client->numbers->downloadApkUrl(); // auth gerektirmez, HTTP isteği yapmaz
+$client->webhooks->listDeliveries($id, status: 'failed');
+foreach ($client->webhooks->iterateDeliveries($id) as $delivery) {}
+$client->webhooks->getDelivery($deliveryId);         // includes the event payload
+$client->webhooks->retryDelivery($deliveryId);       // only failed deliveries
 ```
 
-#### Numbers ve Emails: envanter, listeleme ve metadata
+### Verifying deliveries
 
-`numbers->list()` her çağrıda tüm envanteri döner. Envanterin **tek doğruluk kaynağı clearance.rest**
-olacaksa kaynakları süzerek listeleyin; her öğe durumunu, provider'ını ve projenin kendi **metadata**'sını
-(serbest JSON) taşır. Alan adları snake_case'tir (Node SDK'sıyla aynı kapsam ve sözleşme).
+Each delivery carries `X-Webhook-Timestamp` and `X-Webhook-Signature: v1=<hex>`, where the signature is `HMAC-SHA256(secret, "<timestamp>.<raw body>")`. Verify against the **raw** request body, before parsing it:
 
 ```php
-use ClearanceRest\Exceptions\ChallengePreconditionException;
-
-// Süz + sayfala: yanıt ['items' => [...], 'next_cursor' => ?string]
-$page = $client->numbers->search(
-    status: ['ACTIVE', 'OFFLINE'],
-    numberProvider: 'mobile',
-    capability: 'sms',
-    metadata: ['owner_id' => 'org_42'],   // metadata.owner_id=org_42 (string eşitliği)
-    metadataAbsent: 'owner_id',           // bu anahtarı taşımayanlar
-    limit: 50,
-);
-
-// Tüm sayfaları öğe öğe dolaş (cursor'ı SDK yönetir): Generator
-foreach ($client->numbers->iterate(status: 'ACTIVE') as $item) {
-    echo $item['id'], ' ', $item['phone_number'], ' ', $item['status'], PHP_EOL;
-}
-
-$item = $client->numbers->get('c1aaeac1-...')['item']; // $item['version'] metadata sürümüdür
-
-// Metadata: JSON Merge Patch — verilen anahtarlar birleşir, null silinir. ifMatch ile iyimser
-// eşzamanlılık: iki istemci aynı kaynağı yarışarak atamaya çalışırsa biri 412 alır.
-try {
-    $client->numbers->updateMetadata($item['id'], ['owner_id' => 'org_43'], ifMatch: $item['version']);
-} catch (ChallengePreconditionException $e) {
-    $current = $e->getCurrentVersion(); // başkası değiştirdi
-}
-
-// E-posta hesapları: tüm provider'lar (gmail, outlook, cloudflare) tek listede
-$accounts = $client->emails->searchAccounts(status: 'REAUTH_REQUIRED', emailProvider: ['gmail', 'outlook'])['accounts'];
-$account = $client->emails->getAccount('kullanici@gmail.com')['account'];
-$client->emails->updateAccountMetadata($account['email'], ['owner_id' => 'org_42'], ifMatch: $account['version']);
-foreach ($client->emails->iterateAccounts(status: 'CONNECTED') as $a) { /* ... */ }
-```
-
-Metadata projeye özeldir: numara başka projeye taşınınca ya da hesap başka projeye atanınca yeni projede
-boş başlar. Mevcut `emails->accounts($emailProvider)` provider başına liste olarak aynen çalışır.
-
-#### Webhooks: giden olay abonelikleri
-
-Numara ve e-posta olaylarını polling yerine projenizin URL'ine imzalı HTTP POST olarak alın (olay kataloğu
-ve payload'lar: `@clearance-rest/core` `API.md`). Teslim en az bir kez ve sırasızdır; tekrarı `event['id']` ile
-ayıklayın.
-
-```php
-$endpoint = $client->webhooks->createEndpoint(
-    url: 'https://app.example.com/clearance/webhook',
-    eventTypes: ['number.*', 'email_account.*', 'number.sms_received'], // `*` opt-in olayları kapsamaz
-)['endpoint'];
-$secret = $endpoint['secret']; // whsec_...  yalnızca burada ve rotateSecret'ta döner
-
-$client->webhooks->testEndpoint($endpoint['id']);
-foreach ($client->webhooks->iterateDeliveries($endpoint['id'], status: 'failed') as $d) {
-    $client->webhooks->retryDelivery($d['id']);
-}
-```
-
-Alıcı tarafta **ham gövdeyi ayrıştırmadan** imzayı doğrulayın (HMAC-SHA256, 5 dakika tolerans). Doğrulama ağ
-isteği yapmaz, statiktir:
-
-```php
+use ClearanceRest\Exceptions\WebhookSignatureException;
 use ClearanceRest\Services\Webhooks;
 
-// Laravel controller
-$event = Webhooks::constructEvent($request->getContent(), $request->headers->all(), config('services.clearance_rest.webhook_secret'));
-// geçersizse ChallengeRequestException; ya da yalnızca bool: Webhooks::verifySignature($raw, $headers, $secret)
-if ($event['type'] === 'number.assigned') { /* $event['data']['number']['id'] ... */ }
-```
-
-### PHP hata hiyerarşisi
-
-| Sınıf | Ne zaman | Ek getter'lar |
-|---|---|---|
-| `ChallengeTimeoutException` | Sunucu ya da istemci deadline'ı doldu | `getWaitedMs()`, `getJobId()` |
-| `ChallengeProviderException` | Harici sağlayıcı hata döndürdü / çözemedi | `getProvider()`, `getProviderCode()` |
-| `ChallengeNoResultException` | İstek başarılı ama beklenen değer yok | — |
-| `ChallengeRequestException` | Ağ, HTTP 4xx/5xx, geçersiz parametre | `getStatus()` |
-| `ChallengePreconditionException` (Request'in alt sınıfı) | Koşullu metadata güncellemesi reddedildi (HTTP 412): `ifMatch` sürümü güncel değil | `getCurrentVersion()` |
-
-Hepsi `ClearanceRest\Exceptions\ChallengeException`'dan türer; `getService()` ve
-`getData()` (ham yanıt gövdesi) her sınıfta ortaktır.
-
-```php
-use ClearanceRest\Exceptions\{ChallengeException, ChallengeTimeoutException, ChallengeNoResultException};
+$raw = file_get_contents('php://input');
 
 try {
-    $email = $client->emails->wait(emailAccount: 'test@example.com', codeRegex: '\d{6}', timeout: 5_000);
-    use($email['code']);
-} catch (ChallengeTimeoutException $e) {
-    handleTimeout($e->getWaitedMs());
-} catch (ChallengeNoResultException $e) {
-    handleNoCode();
-} catch (ChallengeException $e) {
-    handleServiceError($e); // şemsiye
+    $event = Webhooks::constructEvent($raw, getallheaders(), $secret);   // 300 s tolerance by default
+} catch (WebhookSignatureException) {
+    http_response_code(400);
+    exit;
+}
+
+// $event = ['id' => 'evt_...', 'type' => 'number.rented', 'created_at' => '...', 'data' => [...]]
+http_response_code(200); // any 2xx acknowledges the delivery
+```
+
+`Webhooks::verifySignature($raw, $headers, $secret, toleranceSec: 300)` returns a boolean instead. Both are static and make no network request. Header names are matched case-insensitively. Deliveries are at-least-once and unordered: deduplicate on `$event['id']`.
+
+## Account
+
+```php
+$balance = $client->account->balance();
+// balance, held, currency, project: { spent_today, spent_this_month, daily_limit, monthly_limit }
+```
+
+## Errors
+
+Everything the SDK throws extends `ClearanceRest\Exceptions\ClearanceRestException`.
+
+| Exception | When |
+|---|---|
+| `ApiException` | Base of all API errors: `getStatus()`, `getErrorCode()` (`error.code`), `getDetails()`, `getBody()`. Thrown directly for unmapped codes. |
+| `ValidationException` | HTTP 400, `validation_error` and other invalid input. |
+| `AuthenticationException` | HTTP 401, missing or invalid API key. |
+| `InsufficientBalanceException` | `insufficient_balance` (402). |
+| `SpendLimitExceededException` | `spend_limit_exceeded` (402). |
+| `PermissionException` | HTTP 403, for example `team_suspended`. |
+| `NotFoundException` | HTTP 404. |
+| `ConflictException` | HTTP 409, for example `no_numbers_available`, `number_not_active`. |
+| `PreconditionFailedException` | `metadata_version_mismatch` (412): `ifMatch` is stale; `getCurrentVersion()`. |
+| `RateLimitException` | HTTP 429. |
+| `ProviderUnavailableException` | `provider_unavailable`, `supply_unavailable` (503): nothing can serve the request right now; retry shortly. |
+| `ServerException` | Other HTTP 5xx, for example `upstream_error`. |
+| `WaitTimeoutException` | `wait_timeout`: nothing matched within the wait time. |
+| `NetworkException` | The request did not reach the API. |
+| `RequestTimeoutException` | Extends `NetworkException`; the client deadline passed. `getWaitedMs()`. |
+| `WebhookSignatureException` | `Webhooks::constructEvent` rejected a delivery. |
+
+Calling a method with an empty identifier throws `InvalidArgumentException` before any request is made.
+
+```php
+use ClearanceRest\Exceptions\{InsufficientBalanceException, WaitTimeoutException, ApiException};
+
+try {
+    $sms = $client->numbers->waitForSms($number, timeout: 30_000);
+} catch (WaitTimeoutException) {
+    // The API answers HTTP 200 with error.code "wait_timeout"; extend the wait or ask again.
+} catch (InsufficientBalanceException $e) {
+    // top up
+} catch (ApiException $e) {
+    error_log($e->getErrorCode() . ': ' . $e->getMessage());
 }
 ```
 
-### Testler
+## Inspector (optional)
+
+Pass an inspector to have every request's lifecycle (`request`, `response`, `body`, `error`, `settled`) reported. Any object with `onRequest`, `onResponse`, `onBody`, `onError` and `onSettled` methods works, for example `InspectorRest\Inspector`:
 
 ```bash
-composer install
-composer test    # vendor/bin/phpunit
+composer require inspector-rest/sdk
 ```
 
-`php/tests` gerçek ağ isteği atmaz — Guzzle `MockHandler` ile `Client`'a enjekte
-edilen sahte bir HTTP client kullanır.
+```php
+$inspector = new InspectorRest\Inspector(['server_key' => '...', 'service' => 'my-app']);
+$client = new Client(['api_key' => '...', 'inspector' => $inspector]);
 
-Bu SDK'yı kullanan bir uygulamanın (ör. Laravel) kendi testlerinde de aynı desen
-izlenmeli — `Http::fake()` DEĞİL, çünkü o yalnızca Laravel'in kendi `Http::get()/
-post()` çağrılarını yakalar, `Client`'a enjekte edilen ham Guzzle client'ını görmez:
+// Extra labels for a call tree (needs the inspector package):
+InspectorRest\Labels::with(['job' => 'signup'], fn () => $client->numbers->rent(type: 'temporary', country: 'US', service: 'tg'));
+```
+
+Events carry the labels `service` (`numbers`, `emails`, ...) and `op` (`<service>.<method in snake_case>`, for example `numbers.wait_for_sms`, `emails.create_auth_link`), plus the `labels` client option. Nothing is reported unless you pass an inspector; the SDK works without the inspector package installed. An inspector that throws never breaks a request.
+
+## Testing your code
+
+Inject a Guzzle client with a `MockHandler` to run without network access:
 
 ```php
-use ClearanceRest\Client;
-use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\{Client as Guzzle, HandlerStack};
 use GuzzleHttp\Handler\MockHandler;
-use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 
 $mock = new MockHandler([
-    new Response(200, [], json_encode(['success' => true, 'prices' => [/* ... */]])),
-    new Response(200, [], json_encode(['success' => true, 'number' => [/* ... */]])),
+    new Response(200, ['Content-Type' => 'application/json'], json_encode(['success' => true, 'balance' => 10.0])),
 ]);
 
-$client = new Client(
-    apiKey: 'test-key',
-    httpClient: new GuzzleClient(['handler' => HandlerStack::create($mock)]),
-);
-
-// Laravel'de: `$this->app->instance(Client::class, $client);` ile container'a bağla,
-// AppServiceProvider'daki gerçek `bind` çözümlemesini test sırasında ezer.
+$client = new Client([
+    'api_key' => 'cr_live_test',
+    'http_client' => new Guzzle(['handler' => HandlerStack::create($mock)]),
+]);
 ```
 
-`MockHandler` istekleri sıraya konuldukları KATI sırayla tüketir (URL eşleştirmesi
-yapmaz) — bir test senaryosunun hangi sırayla hangi uç noktalara gideceğini bilmek
-gerekir.
+## Method reference
 
----
+| Service | Method | Endpoint |
+|---|---|---|
+| `numbers` | `catalogCountries(type)` | `GET /numbers/catalog/countries` |
+| | `catalogServices(?country)` | `GET /numbers/catalog/services` |
+| | `catalogOperators(country)` | `GET /numbers/catalog/operators` |
+| | `catalogPrices(type, country, ?service, ?lineType)` | `GET /numbers/catalog/prices` |
+| | `catalogAvailable(country, ?lineType, ?areaCode, ?contains, ?mms, ?voice)` | `GET /numbers/catalog/available` |
+| | `rent(type, country, ?service, ?operator, ?phoneNumber, ?lineType, ?maxPrice, ?metadata)` | `POST /numbers/rent` |
+| | `listItems(...)`, `iterateItems(...)` | `GET /numbers/items` |
+| | `getItem(id)` | `GET /numbers/items/{id}` |
+| | `updateItemMetadata(id, metadata, ?ifMatch)` | `PATCH /numbers/items/{id}` |
+| | `releaseItem(id)` | `POST /numbers/items/{id}/release` |
+| | `resendItem(id)` | `POST /numbers/items/{id}/resend` |
+| | `waitForSms(number, ...)` | `GET /numbers/sms/wait` |
+| `emails` | `wait(...)` | `GET /emails/wait` |
+| | `getAttachment(key)` | `GET /emails/attachments/{key}` |
+| | `listAccounts(...)`, `iterateAccounts(...)` | `GET /emails/accounts` |
+| | `getAccount(email)` | `GET /emails/accounts/{email}` |
+| | `updateAccountMetadata(email, metadata, ?ifMatch)` | `PATCH /emails/accounts/{email}` |
+| | `disconnectAccount(email)` | `POST /emails/accounts/{email}/disconnect` |
+| | `oauthStart(provider, returnUrl, ?clientState)` | `GET /emails/{provider}/oauth/start` |
+| | `oauthResult(provider, token)` | `GET /emails/{provider}/oauth/result` |
+| | `cloudflareDomains()` | `GET /emails/cloudflare/domains` |
+| | `createCloudflareAccount(email)` | `POST /emails/cloudflare/accounts` |
+| | `createAuthLink(...)` | `POST /emails/auth-links` |
+| | `listAuthLinks(...)`, `iterateAuthLinks(...)` | `GET /emails/auth-links` |
+| | `getAuthLink(id)` | `GET /emails/auth-links/{id}` |
+| | `revokeAuthLink(id)` | `DELETE /emails/auth-links/{id}` |
+| `captchas` | `resolve(type, fields, ?mode, ?timeout)` | `POST /captchas/resolve` |
+| | `types()` | `GET /captchas/types` |
+| `webhooks` | `eventTypes()` | `GET /webhooks/event-types` |
+| | `listEndpoints()`, `createEndpoint(...)` | `GET`, `POST /webhooks/endpoints` |
+| | `getEndpoint(id)`, `updateEndpoint(id, ...)`, `deleteEndpoint(id)` | `GET`, `PATCH`, `DELETE /webhooks/endpoints/{id}` |
+| | `rotateSecret(id)` | `POST /webhooks/endpoints/{id}/rotate-secret` |
+| | `testEndpoint(id)` | `POST /webhooks/endpoints/{id}/test` |
+| | `listDeliveries(id, ...)`, `iterateDeliveries(id, ...)` | `GET /webhooks/endpoints/{id}/deliveries` |
+| | `getDelivery(id)` | `GET /webhooks/deliveries/{id}` |
+| | `retryDelivery(id)` | `POST /webhooks/deliveries/{id}/retry` |
+| | `Webhooks::verifySignature(...)`, `Webhooks::constructEvent(...)` | local, no request |
+| `account` | `balance()` | `GET /account/balance` |
 
-## Geliştirme
-
-```bash
-npm install && npm test   # Node testleri (node/test)
-composer install && composer test   # PHP testleri (php/tests)
-```
+List methods return the response array (`items`, `accounts`, `links`, `deliveries` plus `next_cursor`); pass `cursor:` to continue, or use the matching `iterate*` generator. Methods return decoded JSON as associative arrays with the API's snake_case field names.

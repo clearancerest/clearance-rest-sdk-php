@@ -2,148 +2,184 @@
 
 namespace ClearanceRest\Tests\Services;
 
-use ClearanceRest\Client;
-use ClearanceRest\Exceptions\ChallengeRequestException;
+use ClearanceRest\Exceptions\WebhookSignatureException;
 use ClearanceRest\Services\Webhooks;
-use ClearanceRest\Tests\Support\RecordingClient;
-use GuzzleHttp\Psr7\Response;
+use ClearanceRest\Tests\Support\Sandbox;
 use PHPUnit\Framework\TestCase;
 
 final class WebhooksTest extends TestCase
 {
-	private const SECRET = 'whsec_test_secret';
-	private const BODY = '{"id":"evt_1","type":"number.assigned","created_at":1,"data":{"number":{"id":"n1"}}}';
+	private const SECRET = 'whsec_test';
+	private const BODY = '{"id":"evt_1"}';
+	private const TIMESTAMP = 1_700_000_000;
+	// clearance-rest-core test vektörü: HMAC-SHA256("whsec_test", "1700000000.{\"id\":\"evt_1\"}")
+	private const SIGNATURE = 'v1=c89214b5b5da833daed6f0b8c5bb6bd58cea9022bd80ccc78230f3942d632925';
 
-	private function ok(array $body = [ 'success' => true ], int $status = 200): Response
+	public function testEventTypes(): void
 	{
-		return new Response($status, [ 'content-type' => 'application/json' ], json_encode($body));
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'event_types' => [ [ 'type' => 'number.rented', 'description' => 'd', 'opt_in' => false ] ] ]) ]);
+
+		$result = $sandbox->client->webhooks->eventTypes();
+
+		$this->assertSame('GET', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/event-types', $sandbox->target());
+		$this->assertSame('number.rented', $result['event_types'][0]['type']);
 	}
 
-	private static function sign(string $secret, int $timestamp, string $body): string
+	public function testEndpointsCrud(): void
 	{
-		return 'v1=' . hash_hmac('sha256', "{$timestamp}.{$body}", $secret);
-	}
-
-	public function testEndpointManagementUsesExpectedMethodsPathsAndBodies(): void
-	{
-		$recorder = new RecordingClient(array_fill(0, 11, $this->ok()));
-		$webhooks = (new Client(apiKey: 'cr_live_test', httpClient: $recorder->client))->webhooks;
-
-		$webhooks->eventTypes();
-		$webhooks->createEndpoint('https://hooks.example.com/in', [ 'number.*' ], description: 'd', enabled: false, secret: 'whsec_custom_secret_value');
-		$webhooks->listEndpoints();
-		$webhooks->getEndpoint('e1');
-		$webhooks->updateEndpoint('e1', eventTypes: [ '*' ], enabled: true);
-		$webhooks->rotateSecret('e1');
-		$webhooks->testEndpoint('e1');
-		$webhooks->listDeliveries('e1', status: 'failed', limit: 10, cursor: 'c');
-		$webhooks->getDelivery('d1');
-		$webhooks->retryDelivery('d1');
-		$webhooks->deleteEndpoint('e1');
-
-		$summary = array_map(
-			static fn (array $h) => $h['request']->getMethod() . ' ' . $h['request']->getUri()->getPath() . ($h['request']->getUri()->getQuery() !== '' ? '?' . $h['request']->getUri()->getQuery() : ''),
-			$recorder->history,
-		);
-		$this->assertSame([
-			'GET /webhooks/event-types',
-			'POST /webhooks/endpoints',
-			'GET /webhooks/endpoints',
-			'GET /webhooks/endpoints/e1',
-			'PATCH /webhooks/endpoints/e1',
-			'POST /webhooks/endpoints/e1/rotate-secret',
-			'POST /webhooks/endpoints/e1/test',
-			'GET /webhooks/endpoints/e1/deliveries?status=failed&limit=10&cursor=c',
-			'GET /webhooks/deliveries/d1',
-			'POST /webhooks/deliveries/d1/retry',
-			'DELETE /webhooks/endpoints/e1',
-		], $summary);
-
-		$this->assertSame(
-			'{"url":"https:\/\/hooks.example.com\/in","event_types":["number.*"],"description":"d","enabled":false,"secret":"whsec_custom_secret_value"}',
-			(string) $recorder->history[1]['request']->getBody(),
-		);
-		$this->assertSame('{"event_types":["*"],"enabled":true}', (string) $recorder->history[4]['request']->getBody());
-		$this->assertSame('cr_live_test', $recorder->history[0]['request']->getHeaderLine('X-API-Key'));
-	}
-
-	public function testIterateDeliveriesPaginates(): void
-	{
-		$recorder = new RecordingClient([
-			$this->ok([ 'success' => true, 'deliveries' => [ [ 'id' => 'd1' ] ], 'next_cursor' => 'c1' ]),
-			$this->ok([ 'success' => true, 'deliveries' => [ [ 'id' => 'd2' ] ], 'next_cursor' => null ]),
+		$sandbox = new Sandbox([
+			Sandbox::json(),
+			Sandbox::json([ 'success' => true, 'endpoint' => [ 'id' => 'we1', 'secret' => 'whsec_x' ] ], 201),
+			Sandbox::json(),
+			Sandbox::json(),
+			Sandbox::json(),
+			Sandbox::json(),
 		]);
-		$webhooks = (new Client(apiKey: 'k', httpClient: $recorder->client))->webhooks;
+
+		$sandbox->client->webhooks->listEndpoints();
+		$this->assertSame('GET', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/endpoints', $sandbox->target());
+
+		$created = $sandbox->client->webhooks->createEndpoint('https://app.example.com/hook', [ 'number.*', 'email.received' ], description: 'main', enabled: true, secret: 'whsec_custom_secret_value');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/endpoints', $sandbox->target());
+		$this->assertEquals((object) [
+			'url' => 'https://app.example.com/hook',
+			'event_types' => [ 'number.*', 'email.received' ],
+			'description' => 'main',
+			'enabled' => true,
+			'secret' => 'whsec_custom_secret_value',
+		], $sandbox->body());
+		$this->assertSame('whsec_x', $created['endpoint']['secret']);
+
+		$sandbox->client->webhooks->getEndpoint('we1');
+		$this->assertSame('GET', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/endpoints/we1', $sandbox->target());
+
+		$sandbox->client->webhooks->updateEndpoint('we1', eventTypes: [ '*' ], enabled: true);
+		$this->assertSame('PATCH', $sandbox->request()->getMethod());
+		$this->assertSame('{"event_types":["*"],"enabled":true}', (string) $sandbox->request()->getBody());
+
+		$sandbox->client->webhooks->updateEndpoint('we1');
+		$this->assertSame('{}', (string) $sandbox->request()->getBody());
+
+		$sandbox->client->webhooks->deleteEndpoint('we1');
+		$this->assertSame('DELETE', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/endpoints/we1', $sandbox->target());
+	}
+
+	public function testRotateSecretAndTestEndpoint(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'endpoint' => [ 'secret' => 'whsec_new' ] ]), Sandbox::json([ 'success' => true, 'delivery_id' => 'd1' ], 202) ]);
+
+		$rotated = $sandbox->client->webhooks->rotateSecret('we1');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/endpoints/we1/rotate-secret', $sandbox->target());
+		$this->assertSame('whsec_new', $rotated['endpoint']['secret']);
+
+		$test = $sandbox->client->webhooks->testEndpoint('we1');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/endpoints/we1/test', $sandbox->target());
+		$this->assertSame('d1', $test['delivery_id']);
+	}
+
+	public function testDeliveries(): void
+	{
+		$sandbox = new Sandbox([
+			Sandbox::json(),
+			Sandbox::json([ 'success' => true, 'deliveries' => [ [ 'id' => 'd1' ] ], 'next_cursor' => 'c2' ]),
+			Sandbox::json([ 'success' => true, 'deliveries' => [ [ 'id' => 'd2' ] ], 'next_cursor' => null ]),
+			Sandbox::json([ 'success' => true, 'delivery' => [ 'id' => 'd1', 'payload' => [ 'id' => 'evt_1' ] ] ]),
+			Sandbox::json(),
+		]);
+
+		$sandbox->client->webhooks->listDeliveries('we1', status: 'failed', limit: 25, cursor: 'c0');
+		$this->assertSame('/webhooks/endpoints/we1/deliveries?status=failed&limit=25&cursor=c0', $sandbox->target());
 
 		$ids = [];
-		foreach ($webhooks->iterateDeliveries('e1') as $delivery) {
+		foreach ($sandbox->client->webhooks->iterateDeliveries('we1', status: 'pending') as $delivery) {
 			$ids[] = $delivery['id'];
 		}
 		$this->assertSame([ 'd1', 'd2' ], $ids);
+		$this->assertSame('/webhooks/endpoints/we1/deliveries?status=pending&cursor=c2', $sandbox->target());
+
+		$delivery = $sandbox->client->webhooks->getDelivery('d1');
+		$this->assertSame('/webhooks/deliveries/d1', $sandbox->target());
+		$this->assertSame('evt_1', $delivery['delivery']['payload']['id']);
+
+		$sandbox->client->webhooks->retryDelivery('d1');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/webhooks/deliveries/d1/retry', $sandbox->target());
 	}
 
-	public function testMissingIdThrows(): void
+	public function testSignatureMatchesCoreTestVector(): void
 	{
-		$recorder = new RecordingClient([]);
-		$webhooks = (new Client(apiKey: 'k', httpClient: $recorder->client))->webhooks;
-		$this->expectException(ChallengeRequestException::class);
-		$webhooks->getEndpoint('');
+		$this->assertSame(self::SIGNATURE, 'v1=' . hash_hmac('sha256', self::TIMESTAMP . '.' . self::BODY, self::SECRET));
+		$this->assertTrue(Webhooks::verifySignature(self::BODY, $this->headers(), self::SECRET, nowSec: self::TIMESTAMP + 10));
 	}
 
-	public function testWebhooksUrlCanBeOverridden(): void
+	public function testVerifySignatureRejectsTamperedInput(): void
 	{
-		$recorder = new RecordingClient([ $this->ok() ]);
-		(new Client(apiKey: 'k', httpClient: $recorder->client, webhooksUrl: 'http://localhost:8787/webhooks'))->webhooks->listEndpoints();
-		$this->assertSame('localhost', $recorder->lastRequest()->getUri()->getHost());
+		$now = self::TIMESTAMP;
+
+		$this->assertFalse(Webhooks::verifySignature(self::BODY . ' ', $this->headers(), self::SECRET, nowSec: $now));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, $this->headers(), 'whsec_other', nowSec: $now));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, $this->headers(signature: 'v1=short'), self::SECRET, nowSec: $now));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, $this->headers(signature: str_replace('v1=', '', self::SIGNATURE)), self::SECRET, nowSec: $now));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, $this->headers(timestamp: 'abc'), self::SECRET, nowSec: $now));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, [ 'X-Webhook-Signature' => self::SIGNATURE ], self::SECRET, nowSec: $now));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, [ 'X-Webhook-Timestamp' => (string) self::TIMESTAMP ], self::SECRET, nowSec: $now));
 	}
 
-	public function testVerifySignatureAcceptsValidSignatureWithAnyHeaderCase(): void
+	public function testVerifySignatureChecksTimestampTolerance(): void
 	{
-		$t = time();
-		$signature = self::sign(self::SECRET, $t, self::BODY);
-
-		$this->assertTrue(Webhooks::verifySignature(self::BODY, [ 'x-webhook-timestamp' => (string) $t, 'x-webhook-signature' => $signature ], self::SECRET));
-		$this->assertTrue(Webhooks::verifySignature(self::BODY, [ 'X-Webhook-Timestamp' => [ (string) $t ], 'X-Webhook-Signature' => [ $signature ] ], self::SECRET));
+		$this->assertTrue(Webhooks::verifySignature(self::BODY, $this->headers(), self::SECRET, nowSec: self::TIMESTAMP + 300));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, $this->headers(), self::SECRET, nowSec: self::TIMESTAMP + 301));
+		$this->assertFalse(Webhooks::verifySignature(self::BODY, $this->headers(), self::SECRET, nowSec: self::TIMESTAMP - 301));
+		$this->assertTrue(Webhooks::verifySignature(self::BODY, $this->headers(), self::SECRET, toleranceSec: 1000, nowSec: self::TIMESTAMP + 900));
 	}
 
-	public function testVerifySignatureRejectsTamperingWrongSecretStaleTimestampAndMissingHeaders(): void
+	public function testVerifySignatureAcceptsCaseInsensitiveAndArrayHeaders(): void
 	{
-		$t = time();
-		$headers = [ 'x-webhook-timestamp' => (string) $t, 'x-webhook-signature' => self::sign(self::SECRET, $t, self::BODY) ];
+		$headers = [ 'x-webhook-timestamp' => [ (string) self::TIMESTAMP ], 'X-WEBHOOK-SIGNATURE' => [ self::SIGNATURE ] ];
 
-		$this->assertFalse(Webhooks::verifySignature(self::BODY . ' ', $headers, self::SECRET));
-		$this->assertFalse(Webhooks::verifySignature(self::BODY, $headers, 'whsec_other'));
-		$this->assertFalse(Webhooks::verifySignature(self::BODY, [], self::SECRET));
-
-		$old = $t - 301;
-		$stale = [ 'x-webhook-timestamp' => (string) $old, 'x-webhook-signature' => self::sign(self::SECRET, $old, self::BODY) ];
-		$this->assertFalse(Webhooks::verifySignature(self::BODY, $stale, self::SECRET));
-		$this->assertTrue(Webhooks::verifySignature(self::BODY, $stale, self::SECRET, toleranceSec: 600));
+		$this->assertTrue(Webhooks::verifySignature(self::BODY, $headers, self::SECRET, nowSec: self::TIMESTAMP));
 	}
 
-	public function testSignatureMatchesTheServerAndNodeSdkVector(): void
+	public function testConstructEvent(): void
 	{
-		// Sabit vektör: sunucu, Node SDK ve bu SDK aynı HMAC'i üretmeli.
-		$this->assertSame(
-			'v1=' . hash_hmac('sha256', '1785107162.{"id":"evt_1"}', 'whsec_x'),
-			self::sign('whsec_x', 1785107162, '{"id":"evt_1"}'),
-		);
-		$this->assertTrue(Webhooks::verifySignature(
-			'{"id":"evt_1"}',
-			[ 'x-webhook-timestamp' => '1785107162', 'x-webhook-signature' => self::sign('whsec_x', 1785107162, '{"id":"evt_1"}') ],
-			'whsec_x',
-			nowSec: 1785107200,
-		));
+		$body = '{"id":"evt_1","type":"number.rented","created_at":"2026-10-25T10:00:00.000Z","data":{"id":"n1"}}';
+		$timestamp = 1_700_000_100;
+		$headers = [
+			'X-Webhook-Timestamp' => (string) $timestamp,
+			'X-Webhook-Signature' => 'v1=' . hash_hmac('sha256', "{$timestamp}.{$body}", self::SECRET),
+		];
+
+		$event = Webhooks::constructEvent($body, $headers, self::SECRET, nowSec: $timestamp);
+
+		$this->assertSame('number.rented', $event['type']);
+		$this->assertSame('n1', $event['data']['id']);
 	}
 
-	public function testConstructEventReturnsEnvelopeOrThrows(): void
+	public function testConstructEventThrowsOnBadSignatureOrBody(): void
 	{
-		$t = time();
-		$event = Webhooks::constructEvent(self::BODY, [ 'x-webhook-timestamp' => (string) $t, 'x-webhook-signature' => self::sign(self::SECRET, $t, self::BODY) ], self::SECRET);
-		$this->assertSame('number.assigned', $event['type']);
-		$this->assertSame('n1', $event['data']['number']['id']);
+		try {
+			Webhooks::constructEvent(self::BODY, $this->headers(signature: 'v1=bad'), self::SECRET, nowSec: self::TIMESTAMP);
+			$this->fail('WebhookSignatureException expected.');
+		} catch (WebhookSignatureException $e) {
+			$this->assertStringContainsString('signature', $e->getMessage());
+		}
 
-		$this->expectException(ChallengeRequestException::class);
-		Webhooks::constructEvent(self::BODY, [ 'x-webhook-timestamp' => (string) $t, 'x-webhook-signature' => 'v1=00' ], self::SECRET);
+		$notJson = 'not json';
+		$headers = [ 'X-Webhook-Timestamp' => (string) self::TIMESTAMP, 'X-Webhook-Signature' => 'v1=' . hash_hmac('sha256', self::TIMESTAMP . ".{$notJson}", self::SECRET) ];
+		$this->expectException(WebhookSignatureException::class);
+		Webhooks::constructEvent($notJson, $headers, self::SECRET, nowSec: self::TIMESTAMP);
+	}
+
+	/** @return array<string, string> */
+	private function headers(string $timestamp = '1700000000', string $signature = self::SIGNATURE): array
+	{
+		return [ 'X-Webhook-Timestamp' => $timestamp, 'X-Webhook-Signature' => $signature ];
 	}
 }

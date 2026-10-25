@@ -2,529 +2,267 @@
 
 namespace ClearanceRest\Services;
 
-use ClearanceRest\Exceptions\ChallengeRequestException;
-use ClearanceRest\Exceptions\Internal\WaitNoCodeException;
 use ClearanceRest\Query;
-use ClearanceRest\Transport;
 
-final class Numbers
+/**
+ * Numaralar (`/numbers`): katalog, kiralama, envanter ve SMS bekleme.
+ */
+final class Numbers extends Service
 {
-	public function __construct(
-		private readonly Transport $transport,
-		private readonly string $baseUrl,
-	) {
+	protected const SERVICE = 'numbers';
+
+	/**
+	 * Numara tipi için ülkeler (`GET /numbers/catalog/countries`).
+	 *
+	 * @param string $type `temporary` | `monthly`
+	 * @return array<string, mixed> `countries[]: { code, name }`
+	 */
+	public function catalogCountries(string $type): array
+	{
+		return $this->call('catalog_countries', 'GET', '/numbers/catalog/countries', [ 'type' => $type ]);
 	}
 
 	/**
-	 * Belirtilen numaraya SMS gelene kadar senkron olarak bekler.
+	 * `temporary` numaralar için hedef servisler (`GET /numbers/catalog/services`).
 	 *
-	 * Süre dolarsa `ChallengeTimeoutException` fırlatır. Bir `codeRegex` verildiyse ve
-	 * eşleşen SMS'ten kod çıkarılamadıysa `ChallengeNoResultException` fırlatır
-	 * (`requireCode: false` ile kapatılabilir).
-	 *
-	 * @param string $number SMS'in bekleneceği alıcı numara (E.164, örn. +905321112233) (Zorunlu)
-	 * @param int $timestamp bu andan sonra gelen SMS'ler dikkate alınır (ms veya saniye)
-	 * @param string|null $sender yalnızca bu göndericiden gelen SMS'ler beklenir
-	 * @param string|null $matchRegex SMS içeriği filtresi
-	 * @param string|null $codeRegex SMS içeriğinden kod çıkarma regex'i
-	 * @param bool $requireCode `codeRegex` verildiyse kod zorunlu mu
-	 * @return array<string, mixed>
+	 * @param string|null $country ISO 3166-1 alpha-2; verilirse yalnızca o ülkede sunulanlar
+	 * @return array<string, mixed> `services[]: { code, name }`
 	 */
-	public function wait(
-		string $number,
-		int $timestamp = 0,
-		?string $sender = null,
-		?string $matchRegex = null,
-		?string $codeRegex = null,
-		bool $requireCode = true,
-		?int $timeout = null,
-	): array {
-		$params = array_filter([
-			'number' => $number,
-			'timestamp' => $timestamp,
-			'sender' => $sender,
-			'match_regex' => $matchRegex,
-			'code_regex' => $codeRegex,
-		], static fn ($v) => $v !== null);
-
-		$url = Transport::buildUrl($this->baseUrl, '/sms/wait', $params);
-
-		$needCode = $codeRegex !== null && $requireCode;
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.wait' ],
-			'rules' => $needCode
-				? [
-					[ static fn ($d) => $d === null || ($d['code'] ?? null) === null || $d['code'] === '', WaitNoCodeException::class ],
-					[ static fn () => true, 'ok' ],
-				]
-				: null,
-		]);
+	public function catalogServices(?string $country = null): array
+	{
+		return $this->call('catalog_services', 'GET', '/numbers/catalog/services', Query::present([ 'country' => $country ]));
 	}
 
 	/**
-	 * Bir veya birden fazla numara kiralar (`POST /providers/{number_provider}/rent`).
+	 * Bir ülkenin operatörleri, `temporary` numaralar için (`GET /numbers/catalog/operators`).
 	 *
-	 * Twilio ile herosms'in kiralama parametreleri farklıdır — bu metot herosms'e
-	 * göre şekillenir (varsayılan `numberProvider: 'herosms'`). Twilio için
-	 * `numberProvider: 'twilio', phoneNumbers: [...]` geçilebilir.
-	 *
-	 * @param string $numberProvider
-	 * @param string|null $service herosms servis kodu (ör. 'tg' = Telegram) (herosms'te zorunlu)
-	 * @param int|string|null $country herosms sayısal ülke id'si (herosms'te zorunlu)
-	 * @param int|null $quantity kaç numara (1-20); verilirse yanıt her zaman `numbers[]`
-	 * @param float|null $maxPrice aktivasyon başına üst fiyat
-	 * @param string|null $operator operatör filtresi
-	 * @param string|null $phoneException hariç tutulacak numara önekleri
-	 * @param string|array<int, string>|null $phoneNumbers twilio için E.164 numara(lar)
-	 * @param string|null $phoneNumber twilio için tek bir E.164 numara
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `operators[]`
 	 */
-	public function rent(
-		string $numberProvider = 'herosms',
-		?string $service = null,
-		int|string|null $country = null,
-		?int $quantity = null,
-		?float $maxPrice = null,
-		?string $operator = null,
-		?string $phoneException = null,
-		string|array|null $phoneNumbers = null,
-		?string $phoneNumber = null,
-		?int $timeout = null,
-	): array {
-		$body = array_filter([
-			'service' => $service,
+	public function catalogOperators(string $country): array
+	{
+		return $this->call('catalog_operators', 'GET', '/numbers/catalog/operators', [ 'country' => $country ]);
+	}
+
+	/**
+	 * Numara fiyatı: sizin fiyatınız, maliyet değil (`GET /numbers/catalog/prices`).
+	 *
+	 * @param string $type `temporary` | `monthly`
+	 * @param string|null $service hedef servis kodu (`temporary` için zorunlu)
+	 * @param string|null $lineType `local` | `mobile` | `national` | `toll_free` (`monthly`; varsayılan `local`)
+	 * @return array<string, mixed> `price: { type, country, service, line_type, price, available, period }`
+	 */
+	public function catalogPrices(string $type, string $country, ?string $service = null, ?string $lineType = null): array
+	{
+		return $this->call('catalog_prices', 'GET', '/numbers/catalog/prices', Query::present([
+			'type' => $type,
 			'country' => $country,
-			'quantity' => $quantity,
-			'max_price' => $maxPrice,
-			'operator' => $operator,
-			'phone_exception' => $phoneException,
-			'phone_numbers' => $phoneNumbers,
-			'phone_number' => $phoneNumber,
-		], static fn ($v) => $v !== null && $v !== '');
-
-		if ($numberProvider === 'herosms') {
-			if (empty($body['service'])) {
-				throw new ChallengeRequestException('service is required.', service: 'numbers');
-			}
-			if (!isset($body['country']) || $body['country'] === '') {
-				throw new ChallengeRequestException('country is required.', service: 'numbers');
-			}
-		}
-
-		$url = Transport::buildUrl($this->baseUrl, "/providers/{$numberProvider}/rent");
-
-		return $this->transport->send($url, [
-			'method' => 'POST',
-			'body' => $body,
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.rent', 'number_provider' => $numberProvider ],
-			'meta' => [ 'number_provider' => $numberProvider ],
-		]);
+			'service' => $service,
+			'line_type' => $lineType,
+		]));
 	}
 
 	/**
-	 * Bir numarayı serbest bırakır (`POST /release`). Provider satırdan
-	 * otomatik belirlenir — herosms'te SMS geldiyse aktivasyon tamamlanır,
-	 * gelmediyse iptal edilip bakiye iade edilir.
+	 * `monthly` için kiralanabilir numaralar (`GET /numbers/catalog/available`).
 	 *
-	 * @param string $sid `numbers/list` cevabındaki `sid` (Twilio'nun providerSid'i de kabul edilir) (Zorunlu)
-	 * @return array<string, mixed>
+	 * @param string|null $lineType `local` | `mobile` | `national` | `toll_free`
+	 * @param string|null $areaCode alan kodu (destekleniyorsa)
+	 * @param string|null $contains numarada geçmesi gereken rakamlar
+	 * @return array<string, mixed> `numbers[]: { phone_number, friendly_name, region, country, capabilities, price }`
 	 */
-	public function release(string $sid, ?int $timeout = null): array
-	{
-		$url = Transport::buildUrl($this->baseUrl, '/release');
-
-		return $this->transport->send($url, [
-			'method' => 'POST',
-			'body' => [ 'sid' => $sid ],
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.release' ],
-		]);
-	}
-
-	/**
-	 * Projeye ait tüm numaraları listeler (`GET /list`). Her satırda
-	 * `number_provider` alanı vardır (`twilio` / `mobile` / `herosms`).
-	 *
-	 * @param bool $sync `true` ise önce Twilio + Hero SMS ile uzlaşır ve sahipsiz Twilio numaralarını varsayılan projeye atar (yazma yan etkisi)
-	 * @return array<string, mixed>
-	 */
-	public function list(bool $sync = false, ?int $timeout = null): array
-	{
-		$params = $sync ? [ 'sync' => 'true' ] : [];
-		$url = Transport::buildUrl($this->baseUrl, '/list', $params);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.list' ],
-		]);
-	}
-
-	/**
-	 * Provider'ın desteklediği ülkeleri listeler (`GET /providers/{number_provider}/countries`).
-	 *
-	 * @return array<string, mixed>
-	 */
-	public function countries(string $numberProvider = 'herosms', ?int $timeout = null): array
-	{
-		$url = Transport::buildUrl($this->baseUrl, "/providers/{$numberProvider}/countries");
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.countries', 'number_provider' => $numberProvider ],
-			'meta' => [ 'number_provider' => $numberProvider ],
-		]);
-	}
-
-	/**
-	 * herosms servis kodlarını listeler (`GET /providers/herosms/services`).
-	 *
-	 * @param int|string|null $country o ülkede sunulan servislerle sınırla
-	 * @return array<string, mixed>
-	 */
-	public function services(string $numberProvider = 'herosms', int|string|null $country = null, ?int $timeout = null): array
-	{
-		$params = $country !== null ? [ 'country' => $country ] : [];
-		$url = Transport::buildUrl($this->baseUrl, "/providers/{$numberProvider}/services", $params);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.services', 'number_provider' => $numberProvider ],
-			'meta' => [ 'number_provider' => $numberProvider ],
-		]);
-	}
-
-	/**
-	 * Bir ülke + servis için fiyat/stok (`GET /providers/herosms/prices`).
-	 *
-	 * @param int|string $country herosms sayısal ülke id'si (Zorunlu)
-	 * @param string $service herosms servis kodu (Zorunlu)
-	 * @return array<string, mixed>
-	 */
-	public function prices(int|string $country, string $service, string $numberProvider = 'herosms', ?int $timeout = null): array
-	{
-		if ($country === '' || $service === '') {
-			throw new ChallengeRequestException('country and service are required.', service: 'numbers');
-		}
-
-		$url = Transport::buildUrl($this->baseUrl, "/providers/{$numberProvider}/prices", [ 'country' => $country, 'service' => $service ]);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.prices', 'number_provider' => $numberProvider ],
-			'meta' => [ 'number_provider' => $numberProvider ],
-		]);
-	}
-
-	/**
-	 * `prices()` + `rent()` adımlarını tek çağrıda birleştirir: bir ülke+servis
-	 * için önce stok var mı bakar, varsa numarayı kiralar.
-	 *
-	 * `rent()`'e `maxPrice` GEÇİRMEZ — doğru üst fiyatı bulma işi SDK'da değil,
-	 * numbers servisinde merkezi olarak yapılıyor (bkz. clearance-rest-numbers
-	 * `providers/herosms.js` `requestNumber`); `maxPrice` atlanınca worker devreye girer.
-	 *
-	 * @param string $service herosms servis kodu (ör. 'tg' = Telegram) (Zorunlu)
-	 * @param int|string $country herosms sayısal ülke id'si (Zorunlu)
-	 * @return array<string, mixed> rent()'in döndürdüğü ile aynı şekil (`{ success, number }`)
-	 */
-	public function rentCheapest(
-		string $service,
-		int|string $country,
-		string $numberProvider = 'herosms',
-		?string $operator = null,
-		?string $phoneException = null,
-		?int $timeout = null,
-	): array {
-		$priceResponse = $this->prices(country: $country, service: $service, numberProvider: $numberProvider, timeout: $timeout);
-		$price = $priceResponse['prices'] ?? null;
-
-		if (empty($price) || empty($price['count'])) {
-			throw new ChallengeRequestException('No numbers in stock for this country/service.', service: 'numbers', data: $price);
-		}
-
-		return $this->rent(
-			numberProvider: $numberProvider,
-			service: $service,
-			country: $country,
-			operator: $operator,
-			phoneException: $phoneException,
-			timeout: $timeout,
-		);
-	}
-
-	/**
-	 * Twilio'nun kiralanabilir (satın alınmamış) numaralarını listeler
-	 * (`GET /providers/twilio/availables`).
-	 *
-	 * @param string $country ISO ülke kodu (`US`, `GB`, `TR`...) (Zorunlu)
-	 * @param bool|null $sms SMS kabiliyeti filtresi (varsayılan `true`)
-	 * @param bool|null $mms MMS kabiliyeti filtresi (varsayılan `false`)
-	 * @param bool|null $voice Voice kabiliyeti filtresi (varsayılan `false`)
-	 * @param string|null $type numara tipi: `Local`, `Mobile`, `National`, `TollFree`
-	 * @return array<string, mixed>
-	 */
-	public function availables(
+	public function catalogAvailable(
 		string $country,
-		?bool $sms = null,
+		?string $lineType = null,
+		?string $areaCode = null,
+		?string $contains = null,
 		?bool $mms = null,
 		?bool $voice = null,
-		?string $type = null,
-		?int $timeout = null,
 	): array {
-		$params = array_filter([
+		return $this->call('catalog_available', 'GET', '/numbers/catalog/available', Query::present([
 			'country' => $country,
-			'sms' => $sms === null ? null : ($sms ? 'true' : 'false'),
-			'mms' => $mms === null ? null : ($mms ? 'true' : 'false'),
-			'voice' => $voice === null ? null : ($voice ? 'true' : 'false'),
+			'line_type' => $lineType,
+			'area_code' => $areaCode,
+			'contains' => $contains,
+			'mms' => $mms,
+			'voice' => $voice,
+		]));
+	}
+
+	/**
+	 * Numara kiralar (`POST /numbers/rent`). `temporary`: tek doğrulama SMS'i için kısa ömürlü
+	 * numara (`service` zorunlu); `monthly`: ay ay yenilenen numara (`phoneNumber` ya da arama
+	 * filtreleri). Ücretli: yanıtta `price` ve `balance` bulunur.
+	 *
+	 * @param string $type `temporary` | `monthly`
+	 * @param string $country ISO 3166-1 alpha-2
+	 * @param string|null $service hedef servis kodu (`temporary`)
+	 * @param string|null $operator operatör (`temporary`)
+	 * @param string|null $phoneNumber kiralanacak numara (E.164, `monthly`)
+	 * @param string|null $lineType `local` | `mobile` | `national` | `toll_free` (`monthly`)
+	 * @param float|null $maxPrice bundan pahalıysa kiralama yapılmaz (`max_price_too_low`)
+	 * @param array<string, mixed>|null $metadata kiralanan numaraya yazılan metadata
+	 * @return array<string, mixed> `item`, `price`, `balance`
+	 */
+	public function rent(
+		string $type,
+		string $country,
+		?string $service = null,
+		?string $operator = null,
+		?string $phoneNumber = null,
+		?string $lineType = null,
+		?float $maxPrice = null,
+		?array $metadata = null,
+	): array {
+		$body = Query::present([
 			'type' => $type,
-		], static fn ($v) => $v !== null);
-
-		$url = Transport::buildUrl($this->baseUrl, '/providers/twilio/availables', $params);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.availables', 'number_provider' => 'twilio' ],
-			'meta' => [ 'number_provider' => 'twilio' ],
-		]);
-	}
-
-	/**
-	 * Provider'a göre ülke başına operatör listesini döner
-	 * (`GET /providers/{number_provider}/operators`, bugün yalnızca herosms destekler).
-	 *
-	 * @param int|string|null $country o ülkeyle sınırla
-	 * @return array<string, mixed>
-	 */
-	public function operators(string $numberProvider = 'herosms', int|string|null $country = null, ?int $timeout = null): array
-	{
-		$params = $country !== null ? [ 'country' => $country ] : [];
-		$url = Transport::buildUrl($this->baseUrl, "/providers/{$numberProvider}/operators", $params);
-
-		return $this->transport->send($url, [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.operators', 'number_provider' => $numberProvider ],
-			'meta' => [ 'number_provider' => $numberProvider ],
-		]);
-	}
-
-	/**
-	 * Hero SMS'ten SMS'in tekrar gönderilmesini ister
-	 * (`POST /providers/{number_provider}/resend`, bugün yalnızca herosms destekler).
-	 *
-	 * @param string $sid numaranın `numbers.id`'si (`/numbers/list` cevabındaki `sid`) (Zorunlu)
-	 * @return array<string, mixed>
-	 */
-	public function resend(string $sid, string $numberProvider = 'herosms', ?int $timeout = null): array
-	{
-		$url = Transport::buildUrl($this->baseUrl, "/providers/{$numberProvider}/resend");
-
-		return $this->transport->send($url, [
-			'method' => 'POST',
-			'body' => [ 'sid' => $sid ],
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.resend', 'number_provider' => $numberProvider ],
-			'meta' => [ 'number_provider' => $numberProvider ],
-		]);
-	}
-
-	/**
-	 * Bir numarayı bu projeye eklemek için tek kullanımlık bir token/QR üretir
-	 * (`POST /providers/mobile/claim/rest`). 30 saniye içinde tüketilmezse
-	 * geçersizleşir — canlı/otomatik yenilenen bir akış için `claimSocketUrl()`
-	 * tercih edilmelidir.
-	 *
-	 * @param string|null $label panelin kendi notu
-	 * @param bool|null $preview `true` ise JSON yerine QR'ı resim olarak döner
-	 * @return array<string, mixed>
-	 */
-	public function claimToken(?string $label = null, ?bool $preview = null, ?int $timeout = null): array
-	{
-		$params = $preview === null ? [] : [ 'preview' => $preview ? 'true' : 'false' ];
-		$body = array_filter([ 'label' => $label ], static fn ($v) => $v !== null);
-
-		$url = Transport::buildUrl($this->baseUrl, '/providers/mobile/claim/rest', $params);
-
-		return $this->transport->send($url, [
-			'method' => 'POST',
-			'body' => $body,
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.claim_token', 'number_provider' => 'mobile' ],
-			'meta' => [ 'number_provider' => 'mobile' ],
-		]);
-	}
-
-	/**
-	 * Mobil cihaz eşleştirme WebSocket'inin URL'ini üretir. Önce sunucu tarafında
-	 * `X-API-Key` ile tek kullanımlık, kısa ömürlü (60 sn) bir bilet alır
-	 * (`POST /providers/mobile/claim/ticket`); dönen URL yalnızca bu bileti
-	 * taşır, projenin API anahtarını taşımaz. Bu yüzden URL tarayıcıya
-	 * verilebilir. URL ilk bağlantıda tüketilir ve süresi dolmadan açılmalıdır —
-	 * bkz. clearance-rest-numbers API.md "GET /providers/mobile/claim/socket".
-	 *
-	 * @param string|null $label her `qr` event'inde üretilen token'a yazılan not
-	 */
-	public function claimSocketUrl(?string $label = null, ?int $timeout = null): string
-	{
-		$body = array_filter([ 'label' => $label ], static fn ($v) => $v !== null);
-
-		$res = $this->transport->send(Transport::buildUrl($this->baseUrl, '/providers/mobile/claim/ticket'), [
-			'method' => 'POST',
-			'body' => $body,
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.mobile_claim_ticket', 'number_provider' => 'mobile' ],
-			'meta' => [ 'number_provider' => 'mobile' ],
+			'country' => $country,
+			'service' => $service,
+			'operator' => $operator,
+			'phone_number' => $phoneNumber,
+			'line_type' => $lineType,
+			'max_price' => $maxPrice,
+			'metadata' => $metadata === null ? null : Query::object($metadata),
 		]);
 
-		$httpUrl = Transport::buildUrl($this->baseUrl, '/providers/mobile/claim/socket', [ 'mobile_claim_ticket' => $res['mobile_claim_ticket'] ]);
-
-		return preg_replace('#^http#', 'ws', $httpUrl);
+		return $this->call('rent', 'POST', '/numbers/rent', body: $body);
 	}
 
 	/**
-	 * Mobil eşleştirme uygulamasının (SIM Bridge) en son APK'sını indirmek için
-	 * doğrudan bağlantı üretir. HTTP isteği yapmaz, auth gerektirmez.
-	 */
-	public function downloadApkUrl(): string
-	{
-		return Transport::buildUrl($this->baseUrl, '/providers/mobile/download_apk');
-	}
-
-	/**
-	 * Projenin numara envanterini süzer (`GET /items`): durum, provider, capability, telefon
-	 * numarası ve metadata'ya göre; cursor sayfalı. Yanıt: `['items' => [...], 'next_cursor' => ?string]`.
+	 * Projenin numaraları, `assigned_at`'e göre yeni önce (`GET /numbers/items`). Sayfa `limit`'ten az
+	 * öğe içerebilir; liste `next_cursor` `null` olunca biter.
 	 *
 	 * @param string|string[]|null $status `ACTIVE`, `OFFLINE`, `SIM_REMOVED`, `MOVED`, `RELEASED`, `EXPIRED`, `UNASSIGNED`
-	 * @param string|string[]|null $numberProvider `twilio`, `mobile`, `herosms`
-	 * @param string|string[]|null $capability `sms`, `mms`, `voice`, `fax`
+	 * @param string|string[]|null $type `temporary`, `monthly`, `device`
+	 * @param string|string[]|null $capability `sms`, `mms`, `voice`, `fax`; hepsi açık olmalı
 	 * @param string|null $phoneNumber tam eşleşme (E.164)
-	 * @param array<string, string>|null $metadata `['owner_id' => 'org_1']` → `metadata.owner_id=org_1`
-	 * @param string|string[]|null $metadataAbsent bu metadata anahtarlarını taşımayanlar
-	 * @param int|null $limit 1-200
-	 * @param string|null $cursor önceki yanıtın `next_cursor`'ı
-	 * @return array<string, mixed>
+	 * @param array<string, scalar>|null $metadata `['owner_id' => 'org_1']` -> `metadata.owner_id=org_1`
+	 * @param string|string[]|null $metadataAbsent bu metadata anahtarları olmayan numaralar
+	 * @return array<string, mixed> `items[]`, `next_cursor`
 	 */
-	public function search(
-		array|string|null $status = null,
-		array|string|null $numberProvider = null,
-		array|string|null $capability = null,
+	public function listItems(
+		string|array|null $status = null,
+		string|array|null $type = null,
+		string|array|null $capability = null,
 		?string $phoneNumber = null,
 		?array $metadata = null,
-		array|string|null $metadataAbsent = null,
+		string|array|null $metadataAbsent = null,
 		?int $limit = null,
 		?string $cursor = null,
-		?int $timeout = null,
 	): array {
-		$params = [
+		return $this->call('list_items', 'GET', '/numbers/items', Query::present([
 			'status' => Query::csv($status),
-			'number_provider' => Query::csv($numberProvider),
+			'type' => Query::csv($type),
 			'capability' => Query::csv($capability),
 			'phone_number' => $phoneNumber,
 			'limit' => $limit,
 			'cursor' => $cursor,
 			...Query::metadata($metadata, $metadataAbsent),
-		];
-
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/items', $params), [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.search' ],
-		]);
+		]));
 	}
 
 	/**
-	 * `search`'ü sayfalar arasında öğe öğe dolaşır; cursor'ı kendisi yönetir.
+	 * `listItems`'i sayfalar arasında numara numara dolaşır.
 	 *
 	 * @param string|string[]|null $status
-	 * @param string|string[]|null $numberProvider
+	 * @param string|string[]|null $type
 	 * @param string|string[]|null $capability
-	 * @param array<string, string>|null $metadata
+	 * @param array<string, scalar>|null $metadata
 	 * @param string|string[]|null $metadataAbsent
 	 * @return \Generator<int, array<string, mixed>>
 	 */
-	public function iterate(
-		array|string|null $status = null,
-		array|string|null $numberProvider = null,
-		array|string|null $capability = null,
+	public function iterateItems(
+		string|array|null $status = null,
+		string|array|null $type = null,
+		string|array|null $capability = null,
 		?string $phoneNumber = null,
 		?array $metadata = null,
-		array|string|null $metadataAbsent = null,
+		string|array|null $metadataAbsent = null,
 		?int $limit = null,
 		?string $cursor = null,
-		?int $timeout = null,
 	): \Generator {
 		yield from Query::paginate(
-			fn (?string $next) => $this->search($status, $numberProvider, $capability, $phoneNumber, $metadata, $metadataAbsent, $limit, $next, $timeout),
+			fn (?string $next) => $this->listItems($status, $type, $capability, $phoneNumber, $metadata, $metadataAbsent, $limit, $next),
 			'items',
 			$cursor,
 		);
 	}
 
 	/**
-	 * Tek numara (`GET /items/:id`). `$id`, `search` öğesindeki `id`'dir (Twilio `providerSid`'i
-	 * de kabul edilir). Yanıt: `['item' => [...]]`; `item['version']` metadata sürümüdür.
+	 * Tek numara (`GET /numbers/items/{id}`).
 	 *
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `item`
 	 */
-	public function get(string $id, ?int $timeout = null): array
+	public function getItem(string $id): array
 	{
-		if ($id === '') {
-			throw new ChallengeRequestException('id is required.', service: 'numbers');
-		}
-
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/items/' . rawurlencode($id)), [
-			'method' => 'GET',
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.get' ],
-		]);
+		return $this->call('get_item', 'GET', '/numbers/items/' . $this->segment($id));
 	}
 
 	/**
-	 * Numaranın projeye özel metadata'sını JSON Merge Patch ile günceller (`PATCH /items/:id`):
-	 * verilen anahtarlar birleştirilir, değeri `null` olan silinir. `$ifMatch` verilirse yalnızca
-	 * güncel `version` ile eşleşirse uygulanır; aksi halde `ChallengePreconditionException` (HTTP 412,
-	 * `getCurrentVersion()`) fırlar — aynı numarayı iki harici varlığa yarışarak atamayı önler.
+	 * Numaranın metadata'sını günceller (`PATCH /numbers/items/{id}`, JSON Merge Patch): verilen
+	 * anahtarlar birleştirilir, değeri `null` olan silinir. `$ifMatch` verilirse yalnızca sürüm
+	 * eşleşiyorsa uygulanır, aksi halde `PreconditionFailedException` (412) fırlar.
 	 *
-	 * @param array<string, mixed> $metadata merge patch (≤ 16 KB, ≤ 5 seviye)
-	 * @param int|string|null $ifMatch beklenen metadata sürümü (`3` ya da `'"3"'`)
-	 * @return array<string, mixed> `['item' => [...]]`
+	 * @param array<string, mixed> $metadata
+	 * @param int|string|null $ifMatch beklenen `metadata_version` (`3`, `'"3"'` ya da `'*'`)
+	 * @return array<string, mixed> `item`
 	 */
-	public function updateMetadata(string $id, array $metadata, int|string|null $ifMatch = null, ?int $timeout = null): array
+	public function updateItemMetadata(string $id, array $metadata, int|string|null $ifMatch = null): array
 	{
-		if ($id === '') {
-			throw new ChallengeRequestException('id is required.', service: 'numbers');
-		}
+		return $this->call(
+			'update_item_metadata',
+			'PATCH',
+			'/numbers/items/' . $this->segment($id),
+			body: [ 'metadata' => Query::object($metadata) ],
+			headers: Query::ifMatch($ifMatch),
+		);
+	}
 
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, '/items/' . rawurlencode($id)), [
-			'method' => 'PATCH',
-			'body' => [ 'metadata' => Query::object($metadata) ],
-			'headers' => Query::ifMatch($ifMatch),
-			'timeout' => $timeout,
-			'service' => 'numbers',
-			'labels' => [ 'op' => 'numbers.update_metadata' ],
-		]);
+	/**
+	 * Numarayı bırakır (`POST /numbers/items/{id}/release`). `temporary`: SMS gelmeden bırakılırsa
+	 * ücret iade edilir; `monthly`: iade edilir ve yenilenmez; `device`: projeyle bağlantısı kesilir.
+	 *
+	 * @return array<string, mixed> `item`, `refunded`
+	 */
+	public function releaseItem(string $id): array
+	{
+		return $this->call('release_item', 'POST', '/numbers/items/' . $this->segment($id) . '/release');
+	}
+
+	/**
+	 * `temporary` numara için SMS'i yeniden ister (`POST /numbers/items/{id}/resend`); ücretsiz.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function resendItem(string $id): array
+	{
+		return $this->call('resend_item', 'POST', '/numbers/items/' . $this->segment($id) . '/resend');
+	}
+
+	/**
+	 * Numaraya SMS gelene kadar bekler (`GET /numbers/sms/wait`). `timestamp`'ten sonra gelmiş
+	 * eşleşen bir SMS varsa hemen döner. Süre dolarsa `WaitTimeoutException` fırlar.
+	 *
+	 * @param string $number alıcı numara (E.164)
+	 * @param string|null $sender yalnızca bu göndericiden gelenler
+	 * @param int|string|null $timestamp bu andan sonra gelenler (saniye, milisaniye ya da mikrosaniye)
+	 * @param string|null $matchRegex yalnızca gövdesi eşleşenler
+	 * @param string|null $codeRegex gövdeden kod çıkarır (ilk yakalama grubu, yoksa tüm eşleşme) -> `code`
+	 * @param int|null $timeout bekleme süresi (ms); yoksa istemcinin `timeout` değeri
+	 * @return array<string, mixed> `code`, `from`, `to`, `body`, `message_id`, `received_at`
+	 */
+	public function waitForSms(
+		string $number,
+		?string $sender = null,
+		int|string|null $timestamp = null,
+		?string $matchRegex = null,
+		?string $codeRegex = null,
+		?int $timeout = null,
+	): array {
+		return $this->call('wait_for_sms', 'GET', '/numbers/sms/wait', Query::present([
+			'number' => $number,
+			'sender' => $sender,
+			'timestamp' => $timestamp,
+			'match_regex' => $matchRegex,
+			'code_regex' => $codeRegex,
+		]), waits: true, timeout: $timeout);
 	}
 }

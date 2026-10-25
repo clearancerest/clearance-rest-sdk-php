@@ -3,7 +3,23 @@
 **Durum:** Geliştirme aşamasında  
 **Tür:** Bağımsız kütüphane / ürün
 
-clearance.rest için PHP SDK'sı (Composer paketi `clearance-rest/sdk`). Node SDK'sı (`clearance-rest-sdk-node`) ile aynı REST yüzeyini, aynı auth (`X-API-Key`) ve timeout (`X-Service-Timeout`) sözleşmesini sunar; iki SDK her zaman eşit kapsamda kalır. Ayrıntılar: `README.md`.
+clearance.rest için PHP SDK'sı (Composer paketi `clearance-rest/sdk`, PHP ^8.2, Guzzle, PSR-4 `ClearanceRest\`). Node SDK'sı (`clearance-rest-sdk-node`) ile aynı REST yüzeyini, aynı auth (`X-API-Key`), `X-Client` ve `X-Service-Timeout` sözleşmesini sunar; iki SDK her zaman eşit kapsamda kalır. Kullanım: `README.md`.
+
+## Yapı
+
+- `src/Client.php`: seçenekler (`api_key`, `base_url`, `headers`, `timeout`, `request_timeout`, `grace_ms`, `http_client`, `inspector`, `labels`), ortam değişkenleri (`CLEARANCE_REST_API_KEY`, `CLEARANCE_REST_BASE_URL`) ve servis nesneleri.
+- `src/Transport.php`: başlıklar, süre sınırları, yanıt çözümleme, inspector olayları. `X-Service-Timeout` yalnızca bekleyen uçlarda (`numbers->waitForSms`, `emails->wait`, `captchas->resolve`) gönderilir.
+- `src/ErrorFactory.php`: hata zarfı / HTTP durumu -> `src/Exceptions/*`. Önce `error.code`, sonra HTTP durumu belirleyicidir.
+- `src/Services/*`: `Numbers`, `Emails`, `Captchas`, `Webhooks`, `Account`. Metod adları uç yollarından türer (`/numbers/items/{id}/release` -> `releaseItem`); inspector `op` label'ı `<servis>.<metod_snake_case>`.
+- `src/Query.php`: CSV, metadata filtresi, `If-Match`, sayfalama (`next_cursor`) yardımcıları.
+- Kapsam dışı: `/numbers/device/*` (cihaz uygulamasının uçları), `/emails/auth-links/public/*` (link sayfasının uçları) ve `/health`.
+
+## Davranış Kararları
+
+- Bekleme uçlarında zaman aşımı HTTP 200 + `{ success: false, error: { code: "wait_timeout" } }` döner; SDK bunu `WaitTimeoutException` olarak fırlatır (`null` döndürmez).
+- Captcha `resolve` kendi `status` alanını (`solved` / `failed` / `timeout`) kullanır ve istisna fırlatmaz; yalnızca HTTP hataları ve `success: false` zarfları fırlatır.
+- Inspector isteğe bağlıdır ve yapısal olarak kullanılır (`onRequest`, `onResponse`, `onBody`, `onError`, `onSettled`); paket `inspector-rest/sdk`'ya bağımlı değildir, `composer.json`'da yalnızca `suggest`'tedir. Paket kuruluysa `Labels::current()` ve istek kimliği üretici kullanılır.
+- Webhook imzası `clearance-rest-core` ile aynı biçimdedir (`v1=` + hex(HMAC-SHA256(secret, `"<timestamp>.<ham gövde>"`))); testteki vektör core testinden alınmıştır.
 
 ## Komutlar
 
@@ -12,4 +28,4 @@ clearance.rest için PHP SDK'sı (Composer paketi `clearance-rest/sdk`). Node SD
 
 ## Bağımlılıklar
 
-SDK'nın dışa açık API'si değişirse `clearance-rest-sdk-node` ve `clearance-rest-docs` içindeki SDK sayfaları da güncellenir.
+SDK'nın dışa açık API'si değişirse `clearance-rest-sdk-node` ve `clearance-rest-docs` içindeki SDK sayfaları da güncellenir; tüketicileri `updeps graph` ile bulunur. Public API ucu değişince bu SDK'nın ilgili servis sınıfı ve testi güncellenir.

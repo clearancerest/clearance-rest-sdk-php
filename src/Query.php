@@ -26,7 +26,7 @@ final class Query
 	/**
 	 * `['owner_id' => 'org_1']` → `['metadata.owner_id' => 'org_1']`; `$absent` virgüllü liste.
 	 *
-	 * @param array<string, string>|null $metadata
+	 * @param array<string, scalar>|null $metadata
 	 * @param string|string[]|null $absent
 	 * @return array<string, string>
 	 */
@@ -46,7 +46,7 @@ final class Query
 	}
 
 	/**
-	 * Boş PHP dizisi JSON'a `[]` olarak gider; metadata bir JSON nesnesi olmalı.
+	 * Boş PHP dizisi JSON'a `[]` olarak gider; metadata gibi alanlar bir JSON nesnesi olmalı.
 	 *
 	 * @param array<string, mixed> $value
 	 */
@@ -69,6 +69,17 @@ final class Query
 		$text = trim((string) $ifMatch);
 
 		return [ 'If-Match' => ($text === '*' || str_starts_with($text, '"') || str_starts_with($text, 'W/')) ? $text : "\"{$text}\"" ];
+	}
+
+	/**
+	 * `null` olmayan değerleri bırakır; sıfır, `false` ve boş string korunur.
+	 *
+	 * @param array<string, mixed> $values
+	 * @return array<string, mixed>
+	 */
+	public static function present(array $values): array
+	{
+		return array_filter($values, static fn (mixed $v) => $v !== null);
 	}
 
 	/**

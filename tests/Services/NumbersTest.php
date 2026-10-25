@@ -2,205 +2,207 @@
 
 namespace ClearanceRest\Tests\Services;
 
-use ClearanceRest\Client;
-use ClearanceRest\Exceptions\ChallengeRequestException;
-use ClearanceRest\Tests\Support\RecordingClient;
-use GuzzleHttp\Psr7\Response;
+use ClearanceRest\Exceptions\WaitTimeoutException;
+use ClearanceRest\Tests\Support\Sandbox;
 use PHPUnit\Framework\TestCase;
 
 final class NumbersTest extends TestCase
 {
-	private function clientWith(RecordingClient $recorder, ?string $apiKey = 'cr_live_test'): Client
+	public function testCatalogCountries(): void
 	{
-		return new Client(apiKey: $apiKey, httpClient: $recorder->client);
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'countries' => [ [ 'code' => 'US', 'name' => 'United States' ] ] ]) ]);
+
+		$result = $sandbox->client->numbers->catalogCountries('temporary');
+
+		$this->assertSame('GET', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/catalog/countries?type=temporary', $sandbox->target());
+		$this->assertSame('US', $result['countries'][0]['code']);
 	}
 
-	public function testRentSendsSnakeCaseBodyAndApiKeyHeader(): void
+	public function testCatalogServicesWithAndWithoutCountry(): void
 	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'number' => [ 'sid' => 'abc', 'number_provider' => 'herosms' ] ])),
+		$sandbox = new Sandbox([ Sandbox::json(), Sandbox::json() ]);
+
+		$sandbox->client->numbers->catalogServices();
+		$this->assertSame('/numbers/catalog/services', $sandbox->target());
+
+		$sandbox->client->numbers->catalogServices('US');
+		$this->assertSame('/numbers/catalog/services?country=US', $sandbox->target());
+	}
+
+	public function testCatalogOperators(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json() ]);
+		$sandbox->client->numbers->catalogOperators('GB');
+
+		$this->assertSame('/numbers/catalog/operators?country=GB', $sandbox->target());
+	}
+
+	public function testCatalogPrices(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json(), Sandbox::json() ]);
+
+		$sandbox->client->numbers->catalogPrices('temporary', 'US', service: 'tg');
+		$this->assertSame('/numbers/catalog/prices?type=temporary&country=US&service=tg', $sandbox->target());
+
+		$sandbox->client->numbers->catalogPrices('monthly', 'US', lineType: 'toll_free');
+		$this->assertSame('/numbers/catalog/prices?type=monthly&country=US&line_type=toll_free', $sandbox->target());
+	}
+
+	public function testCatalogAvailable(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json() ]);
+		$sandbox->client->numbers->catalogAvailable('US', lineType: 'mobile', areaCode: '415', contains: '77', mms: true, voice: false);
+
+		$this->assertSame('/numbers/catalog/available?country=US&line_type=mobile&area_code=415&contains=77&mms=true&voice=false', $sandbox->target());
+	}
+
+	public function testRentTemporary(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'item' => [ 'id' => 'n1' ], 'price' => 0.2, 'balance' => 9.8 ]) ]);
+
+		$result = $sandbox->client->numbers->rent(type: 'temporary', country: 'US', service: 'tg', operator: 'any', maxPrice: 0.5, metadata: [ 'order' => 'o1' ]);
+
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/rent', $sandbox->target());
+		$this->assertSame('application/json', $sandbox->request()->getHeaderLine('Content-Type'));
+		$this->assertEquals((object) [
+			'type' => 'temporary',
+			'country' => 'US',
+			'service' => 'tg',
+			'operator' => 'any',
+			'max_price' => 0.5,
+			'metadata' => (object) [ 'order' => 'o1' ],
+		], $sandbox->body());
+		$this->assertSame('n1', $result['item']['id']);
+		$this->assertSame(9.8, $result['balance']);
+		$this->assertFalse($sandbox->request()->hasHeader('X-Service-Timeout'));
+	}
+
+	public function testRentMonthlyOmitsUnsetFieldsAndSendsEmptyMetadataAsObject(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json() ]);
+		$sandbox->client->numbers->rent(type: 'monthly', country: 'US', phoneNumber: '+14155550100', lineType: 'local', metadata: []);
+
+		$this->assertSame('{"type":"monthly","country":"US","phone_number":"+14155550100","line_type":"local","metadata":{}}', (string) $sandbox->request()->getBody());
+	}
+
+	public function testListItemsFilters(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json() ]);
+		$sandbox->client->numbers->listItems(
+			status: [ 'ACTIVE', 'OFFLINE' ],
+			type: 'temporary',
+			capability: [ 'sms', 'voice' ],
+			phoneNumber: '+14155550100',
+			metadata: [ 'owner_id' => 'org_1' ],
+			metadataAbsent: [ 'a', 'b' ],
+			limit: 10,
+			cursor: 'c1',
+		);
+
+		$this->assertSame(
+			'/numbers/items?status=ACTIVE%2COFFLINE&type=temporary&capability=sms%2Cvoice&phone_number=%2B14155550100&limit=10&cursor=c1&metadata.owner_id=org_1&metadata_absent=a%2Cb',
+			$sandbox->target(),
+		);
+	}
+
+	public function testIterateItemsFollowsCursors(): void
+	{
+		$sandbox = new Sandbox([
+			Sandbox::json([ 'success' => true, 'items' => [ [ 'id' => 'a' ], [ 'id' => 'b' ] ], 'next_cursor' => 'c2' ]),
+			Sandbox::json([ 'success' => true, 'items' => [ [ 'id' => 'c' ] ], 'next_cursor' => null ]),
 		]);
 
-		$out = $this->clientWith($recorder)->numbers->rent(service: 'afp', country: 6, maxPrice: 0.3);
+		$ids = [];
+		foreach ($sandbox->client->numbers->iterateItems(status: 'ACTIVE', limit: 2) as $item) {
+			$ids[] = $item['id'];
+		}
 
-		$this->assertSame('abc', $out['number']['sid']);
-		$request = $recorder->lastRequest();
-		$this->assertSame('POST', $request->getMethod());
-		$this->assertSame('/numbers/providers/herosms/rent', $request->getUri()->getPath());
-		$this->assertSame('cr_live_test', $request->getHeaderLine('X-API-Key'));
-		$this->assertSame([ 'service' => 'afp', 'country' => 6, 'max_price' => 0.3 ], json_decode((string) $request->getBody(), true));
+		$this->assertSame([ 'a', 'b', 'c' ], $ids);
+		$this->assertSame(2, $sandbox->count());
+		$this->assertSame('/numbers/items?status=ACTIVE&limit=2', $sandbox->target(0));
+		$this->assertSame('/numbers/items?status=ACTIVE&limit=2&cursor=c2', $sandbox->target(1));
 	}
 
-	public function testRentRequiresServiceAndCountryForHerosms(): void
+	public function testGetItemEncodesId(): void
 	{
-		$recorder = new RecordingClient([]);
-		$client = $this->clientWith($recorder);
+		$sandbox = new Sandbox([ Sandbox::json() ]);
+		$sandbox->client->numbers->getItem('n/1');
 
-		$this->expectException(ChallengeRequestException::class);
-		$client->numbers->rent(country: 6);
+		$this->assertSame('GET', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/items/n%2F1', $sandbox->request()->getUri()->getPath());
 	}
 
-	public function testRentRequiresServiceEvenIfCountryGiven(): void
+	public function testEmptyIdIsRejectedBeforeSending(): void
 	{
-		$recorder = new RecordingClient([]);
-		$client = $this->clientWith($recorder);
+		$sandbox = new Sandbox();
 
-		$this->expectException(ChallengeRequestException::class);
-		$client->numbers->rent(service: 'afp');
-	}
-
-	public function testReleaseSendsSid(): void
-	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true ])) ]);
-
-		$out = $this->clientWith($recorder)->numbers->release('uuid-1');
-
-		$this->assertTrue($out['success']);
-		$request = $recorder->lastRequest();
-		$this->assertSame('/numbers/release', $request->getUri()->getPath());
-		$this->assertSame([ 'sid' => 'uuid-1' ], json_decode((string) $request->getBody(), true));
-	}
-
-	public function testListWithSyncTrue(): void
-	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'numbers' => [ [ 'sid' => 'a', 'number_provider' => 'herosms' ] ] ])),
-		]);
-
-		$out = $this->clientWith($recorder)->numbers->list(sync: true);
-
-		$this->assertSame('herosms', $out['numbers'][0]['number_provider']);
-		$request = $recorder->lastRequest();
-		$this->assertSame('/numbers/list', $request->getUri()->getPath());
-		$this->assertSame('sync=true', $request->getUri()->getQuery());
-	}
-
-	public function testPricesRequiresCountryAndService(): void
-	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'prices' => [ 'cost' => 0.2, 'count' => 10 ] ])),
-		]);
-
-		$out = $this->clientWith($recorder)->numbers->prices(country: 6, service: 'afp');
-
-		$this->assertSame(10, $out['prices']['count']);
-		$query = $recorder->lastRequest()->getUri()->getQuery();
-		$this->assertStringContainsString('country=6', $query);
-		$this->assertStringContainsString('service=afp', $query);
-	}
-
-	public function testRentCheapestCallsPricesThenRentWithoutMaxPrice(): void
-	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'prices' => [ 'country' => 6, 'service' => 'afp', 'cost' => 0.3, 'count' => 12, 'physicalCount' => 0 ] ])),
-			new Response(200, [], json_encode([ 'success' => true, 'number' => [ 'sid' => 'abc', 'number_provider' => 'herosms' ] ])),
-		]);
-
-		$out = $this->clientWith($recorder)->numbers->rentCheapest(service: 'afp', country: 6);
-
-		$this->assertSame('abc', $out['number']['sid']);
-		$this->assertCount(2, $recorder->history);
-		$this->assertSame('/numbers/providers/herosms/prices', $recorder->history[0]['request']->getUri()->getPath());
-		$rentRequest = $recorder->history[1]['request'];
-		$this->assertSame('/numbers/providers/herosms/rent', $rentRequest->getUri()->getPath());
-		$this->assertSame([ 'service' => 'afp', 'country' => 6 ], json_decode((string) $rentRequest->getBody(), true));
-	}
-
-	public function testRentCheapestThrowsWhenNoStockWithoutCallingRent(): void
-	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'prices' => [ 'country' => 6, 'service' => 'afp', 'cost' => 0.3, 'count' => 0, 'physicalCount' => 0 ] ])),
-		]);
-
+		$this->expectException(\InvalidArgumentException::class);
 		try {
-			$this->clientWith($recorder)->numbers->rentCheapest(service: 'afp', country: 6);
-			$this->fail('exception bekleniyordu');
-		} catch (ChallengeRequestException $e) {
-			// yalnızca prices çağrısı yapılmış olmalı
-			$this->assertCount(1, $recorder->history);
+			$sandbox->client->numbers->getItem('');
+		} finally {
+			$this->assertSame(0, $sandbox->count());
 		}
 	}
 
-	public function testAvailablesSendsFilters(): void
+	public function testUpdateItemMetadataSendsMergePatchAndIfMatch(): void
 	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'numbers' => [ [ 'phoneNumber' => '+14155550100' ] ] ])),
-		]);
+		$sandbox = new Sandbox([ Sandbox::json(), Sandbox::json(), Sandbox::json() ]);
 
-		$out = $this->clientWith($recorder)->numbers->availables(country: 'US', sms: true, voice: true);
+		$sandbox->client->numbers->updateItemMetadata('n1', [ 'owner' => 'x', 'old' => null ], ifMatch: 3);
+		$this->assertSame('PATCH', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/items/n1', $sandbox->target());
+		$this->assertSame('"3"', $sandbox->request()->getHeaderLine('If-Match'));
+		$this->assertSame('{"metadata":{"owner":"x","old":null}}', (string) $sandbox->request()->getBody());
 
-		$this->assertSame('+14155550100', $out['numbers'][0]['phoneNumber']);
-		$request = $recorder->lastRequest();
-		$this->assertSame('/numbers/providers/twilio/availables', $request->getUri()->getPath());
-		$query = $request->getUri()->getQuery();
-		$this->assertStringContainsString('country=US', $query);
-		$this->assertStringContainsString('sms=true', $query);
-		$this->assertStringContainsString('voice=true', $query);
+		$sandbox->client->numbers->updateItemMetadata('n1', [], ifMatch: '*');
+		$this->assertSame('*', $sandbox->request()->getHeaderLine('If-Match'));
+		$this->assertSame('{"metadata":{}}', (string) $sandbox->request()->getBody());
+
+		$sandbox->client->numbers->updateItemMetadata('n1', [ 'a' => 1 ]);
+		$this->assertFalse($sandbox->request()->hasHeader('If-Match'));
 	}
 
-	public function testOperatorsQueriesHerosmsByDefault(): void
+	public function testReleaseAndResend(): void
 	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'operators' => [ '6' => [ 'telkomsel' ] ] ])),
-		]);
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'item' => [], 'refunded' => 0.2 ]), Sandbox::json() ]);
 
-		$out = $this->clientWith($recorder)->numbers->operators(country: 6);
+		$released = $sandbox->client->numbers->releaseItem('n1');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/items/n1/release', $sandbox->target());
+		$this->assertSame(0.2, $released['refunded']);
 
-		$this->assertSame([ 'telkomsel' ], $out['operators']['6']);
-		$this->assertSame('/numbers/providers/herosms/operators', $recorder->lastRequest()->getUri()->getPath());
+		$sandbox->client->numbers->resendItem('n1');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/items/n1/resend', $sandbox->target());
 	}
 
-	public function testResendSendsSid(): void
+	public function testWaitForSms(): void
 	{
-		$recorder = new RecordingClient([ new Response(200, [], json_encode([ 'success' => true ])) ]);
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'code' => '123456', 'from' => 'Svc', 'to' => '+14155550100', 'body' => 'Code 123456', 'message_id' => 'm1', 'received_at' => '2026-10-25T10:00:00.000Z' ]) ]);
 
-		$out = $this->clientWith($recorder)->numbers->resend('uuid-1');
+		$sms = $sandbox->client->numbers->waitForSms('+14155550100', sender: 'Svc', timestamp: 1_700_000_000, matchRegex: 'Code', codeRegex: '(\d{6})', timeout: 60_000);
 
-		$this->assertTrue($out['success']);
-		$request = $recorder->lastRequest();
-		$this->assertSame('/numbers/providers/herosms/resend', $request->getUri()->getPath());
-		$this->assertSame([ 'sid' => 'uuid-1' ], json_decode((string) $request->getBody(), true));
+		$this->assertSame('GET', $sandbox->request()->getMethod());
+		$this->assertSame(
+			'/numbers/sms/wait?number=%2B14155550100&sender=Svc&timestamp=1700000000&match_regex=Code&code_regex=%28%5Cd%7B6%7D%29',
+			$sandbox->target(),
+		);
+		$this->assertSame('60000', $sandbox->request()->getHeaderLine('X-Service-Timeout'));
+		$this->assertSame('123456', $sms['code']);
 	}
 
-	public function testClaimTokenSendsLabelAndPreview(): void
+	public function testWaitForSmsTimeoutIsHttp200WithWaitTimeoutError(): void
 	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'token' => 't-1', 'expires_at' => 1, 'qr_payload' => 'x' ])),
-		]);
+		$sandbox = new Sandbox([ Sandbox::error(200, 'wait_timeout', 'No matching SMS arrived before the timeout.') ]);
 
-		$out = $this->clientWith($recorder)->numbers->claimToken(label: 'agency-1', preview: true);
-
-		$this->assertSame('t-1', $out['token']);
-		$request = $recorder->lastRequest();
-		$this->assertSame('/numbers/providers/mobile/claim/rest', $request->getUri()->getPath());
-		$this->assertStringContainsString('preview=true', $request->getUri()->getQuery());
-		$this->assertSame([ 'label' => 'agency-1' ], json_decode((string) $request->getBody(), true));
-	}
-
-	public function testClaimSocketUrlFetchesTicketAndCarriesOnlyTheTicket(): void
-	{
-		$recorder = new RecordingClient([
-			new Response(200, [], json_encode([ 'success' => true, 'mobile_claim_ticket' => 'cst_abc', 'expires_at' => 1, 'ttl_ms' => 60000 ])),
-		]);
-		$client = new Client(apiKey: 'cr_live_test', numbersUrl: 'https://api.clearance.rest/numbers', httpClient: $recorder->client);
-
-		$url = $client->numbers->claimSocketUrl(label: 'agency-1');
-
-		$request = $recorder->lastRequest();
-		$this->assertSame('POST', $request->getMethod());
-		$this->assertSame('/numbers/providers/mobile/claim/ticket', $request->getUri()->getPath());
-		$this->assertSame('cr_live_test', $request->getHeaderLine('X-API-Key'));
-		$this->assertSame([ 'label' => 'agency-1' ], json_decode((string) $request->getBody(), true));
-		$this->assertSame('wss://api.clearance.rest/numbers/providers/mobile/claim/socket?mobile_claim_ticket=cst_abc', $url);
-		$this->assertStringNotContainsString('api_key', $url);
-	}
-
-	public function testDownloadApkUrlBuildsUrlWithoutRequest(): void
-	{
-		$recorder = new RecordingClient([]);
-		$client = new Client(numbersUrl: 'https://api.clearance.rest/numbers', httpClient: $recorder->client);
-
-		$this->assertSame('https://api.clearance.rest/numbers/providers/mobile/download_apk', $client->numbers->downloadApkUrl());
-		$this->assertCount(0, $recorder->history);
+		try {
+			$sandbox->client->numbers->waitForSms('+14155550100');
+			$this->fail('WaitTimeoutException expected.');
+		} catch (WaitTimeoutException $e) {
+			$this->assertSame(200, $e->getStatus());
+			$this->assertSame('wait_timeout', $e->getErrorCode());
+		}
 	}
 }

@@ -2,147 +2,130 @@
 
 namespace ClearanceRest\Services;
 
-use ClearanceRest\Exceptions\ChallengeRequestException;
+use ClearanceRest\Exceptions\WebhookSignatureException;
 use ClearanceRest\Query;
-use ClearanceRest\Transport;
 
 /**
- * Projenin GİDEN webhook abonelikleri: olaylar projenin kendi URL'ine imzalı HTTP POST ile
- * iletilir (bkz. clearance-rest-core API.md). Gelen platform webhook'larıyla ilgisi yoktur.
+ * Projenin GİDEN webhook abonelikleri (`/webhooks`): olaylar projenin kendi URL'ine imzalı bir
+ * HTTP POST ile iletilir. Alıcı tarafta `verifySignature` / `constructEvent` kullanılır.
  */
-final class Webhooks
+final class Webhooks extends Service
 {
+	protected const SERVICE = 'webhooks';
+
 	private const SIGNATURE_TOLERANCE_SEC = 300;
 
-	public function __construct(
-		private readonly Transport $transport,
-		private readonly string $baseUrl,
-	) {
-	}
-
 	/**
-	 * @param array<string, mixed>|\stdClass|null $body
-	 * @param array<string, string|int|null> $params
-	 * @return array<string, mixed>
-	 */
-	private function call(string $op, string $method, string $path, array|\stdClass|null $body = null, array $params = [], ?int $timeout = null): array
-	{
-		return $this->transport->send(Transport::buildUrl($this->baseUrl, $path, $params), [
-			'method' => $method,
-			'body' => $body,
-			'timeout' => $timeout,
-			'service' => 'webhooks',
-			'labels' => [ 'op' => "webhooks.{$op}" ],
-		]);
-	}
-
-	private function requireId(string $id): string
-	{
-		if ($id === '') {
-			throw new ChallengeRequestException('id is required.', service: 'webhooks');
-		}
-
-		return rawurlencode($id);
-	}
-
-	/**
-	 * Abone olunabilir olay tiplerinin kataloğu (`GET /webhooks/event-types`).
+	 * Abone olunabilir olay tiplerinin kataloğu (`GET /webhooks/event-types`). `opt_in` olaylar
+	 * yalnızca tam adıyla abone olunursa gönderilir.
 	 *
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `event_types[]: { type, description, opt_in }`
 	 */
-	public function eventTypes(?int $timeout = null): array
+	public function eventTypes(): array
 	{
-		return $this->call('event_types', 'GET', '/event-types', timeout: $timeout);
+		return $this->call('event_types', 'GET', '/webhooks/event-types');
 	}
 
 	/**
-	 * Endpoint oluşturur (`POST /webhooks/endpoints`). Yanıttaki `endpoint['secret']` yalnızca
-	 * burada ve `rotateSecret`'ta döner.
+	 * Endpoint'ler (`GET /webhooks/endpoints`); `secret` dönmez.
+	 *
+	 * @return array<string, mixed> `endpoints[]`
+	 */
+	public function listEndpoints(): array
+	{
+		return $this->call('list_endpoints', 'GET', '/webhooks/endpoints');
+	}
+
+	/**
+	 * Endpoint oluşturur (`POST /webhooks/endpoints`); projede en çok 20 endpoint olabilir.
+	 * `endpoint.secret` yalnızca bu yanıtta ve `rotateSecret`'ta döner.
 	 *
 	 * @param string $url `https` URL (yalnızca localhost için `http`)
-	 * @param string[] $eventTypes tam ad, `number.*`, `email_account.*` ya da `*`
-	 * @param string|null $secret verilmezse sunucu üretir
-	 * @return array<string, mixed>
+	 * @param string[] $eventTypes tam ad, `number.*`, `email_account.*`, `balance.*` ya da `*`
+	 * @param string|null $secret 16-128 karakter; verilmezse sunucu üretir
+	 * @return array<string, mixed> `endpoint`
 	 */
-	public function createEndpoint(string $url, array $eventTypes, ?string $description = null, ?bool $enabled = null, ?string $secret = null, ?int $timeout = null): array
+	public function createEndpoint(string $url, array $eventTypes, ?string $description = null, ?bool $enabled = null, ?string $secret = null): array
 	{
-		$body = array_filter([
+		return $this->call('create_endpoint', 'POST', '/webhooks/endpoints', body: Query::present([
 			'url' => $url,
-			'event_types' => $eventTypes,
+			'event_types' => array_values($eventTypes),
 			'description' => $description,
 			'enabled' => $enabled,
 			'secret' => $secret,
-		], static fn ($v) => $v !== null);
-
-		return $this->call('create_endpoint', 'POST', '/endpoints', $body, timeout: $timeout);
-	}
-
-	/** @return array<string, mixed> */
-	public function listEndpoints(?int $timeout = null): array
-	{
-		return $this->call('list_endpoints', 'GET', '/endpoints', timeout: $timeout);
-	}
-
-	/** @return array<string, mixed> */
-	public function getEndpoint(string $id, ?int $timeout = null): array
-	{
-		return $this->call('get_endpoint', 'GET', "/endpoints/{$this->requireId($id)}", timeout: $timeout);
+		]));
 	}
 
 	/**
-	 * Endpoint'i günceller (`PATCH /webhooks/endpoints/:id`). Yalnızca verilen alanlar gönderilir;
-	 * `$enabled = true` otomatik devre dışı kalmış endpoint'i yeniden etkinleştirir.
+	 * @return array<string, mixed> `endpoint`
+	 */
+	public function getEndpoint(string $id): array
+	{
+		return $this->call('get_endpoint', 'GET', '/webhooks/endpoints/' . $this->segment($id));
+	}
+
+	/**
+	 * Endpoint'i günceller (`PATCH /webhooks/endpoints/{id}`); yalnızca verilen alanlar gönderilir.
+	 * `enabled: true` otomatik devre dışı kalmış endpoint'i yeniden etkinleştirir.
 	 *
 	 * @param string[]|null $eventTypes
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `endpoint`
 	 */
-	public function updateEndpoint(string $id, ?string $url = null, ?array $eventTypes = null, ?string $description = null, ?bool $enabled = null, ?int $timeout = null): array
+	public function updateEndpoint(string $id, ?string $url = null, ?array $eventTypes = null, ?string $description = null, ?bool $enabled = null): array
 	{
-		$body = array_filter([
+		$body = Query::present([
 			'url' => $url,
-			'event_types' => $eventTypes,
+			'event_types' => $eventTypes === null ? null : array_values($eventTypes),
 			'description' => $description,
 			'enabled' => $enabled,
-		], static fn ($v) => $v !== null);
+		]);
 
-		return $this->call('update_endpoint', 'PATCH', "/endpoints/{$this->requireId($id)}", $body === [] ? new \stdClass() : $body, timeout: $timeout);
-	}
-
-	/** @return array<string, mixed> */
-	public function deleteEndpoint(string $id, ?int $timeout = null): array
-	{
-		return $this->call('delete_endpoint', 'DELETE', "/endpoints/{$this->requireId($id)}", timeout: $timeout);
+		return $this->call('update_endpoint', 'PATCH', '/webhooks/endpoints/' . $this->segment($id), body: $body === [] ? new \stdClass() : $body);
 	}
 
 	/**
-	 * Yeni imza anahtarı üretir; eski anahtar hemen geçersiz olur (`POST .../rotate-secret`).
+	 * Endpoint'i siler; teslim kayıtları saklanır (`DELETE /webhooks/endpoints/{id}`).
 	 *
 	 * @return array<string, mixed>
 	 */
-	public function rotateSecret(string $id, ?int $timeout = null): array
+	public function deleteEndpoint(string $id): array
 	{
-		return $this->call('rotate_secret', 'POST', "/endpoints/{$this->requireId($id)}/rotate-secret", timeout: $timeout);
+		return $this->call('delete_endpoint', 'DELETE', '/webhooks/endpoints/' . $this->segment($id));
 	}
 
 	/**
-	 * Endpoint'e `webhook.test` olayı gönderir; `delivery_id` döner (`POST .../test`).
+	 * Yeni imza anahtarı üretir; eskisi hemen geçersiz olur (`POST /webhooks/endpoints/{id}/rotate-secret`).
 	 *
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `endpoint` (yeni `secret` ile)
 	 */
-	public function testEndpoint(string $id, ?int $timeout = null): array
+	public function rotateSecret(string $id): array
 	{
-		return $this->call('test_endpoint', 'POST', "/endpoints/{$this->requireId($id)}/test", timeout: $timeout);
+		return $this->call('rotate_secret', 'POST', '/webhooks/endpoints/' . $this->segment($id) . '/rotate-secret');
 	}
 
 	/**
-	 * Endpoint'in teslim kayıtları (`GET /webhooks/endpoints/:id/deliveries`), en yeni önce.
+	 * Yalnızca bu endpoint'e `webhook.test` olayı kuyruğa alır (`POST /webhooks/endpoints/{id}/test`).
+	 *
+	 * @return array<string, mixed> `delivery_id`
+	 */
+	public function testEndpoint(string $id): array
+	{
+		return $this->call('test_endpoint', 'POST', '/webhooks/endpoints/' . $this->segment($id) . '/test');
+	}
+
+	/**
+	 * Endpoint'in teslim kayıtları, yeni önce (`GET /webhooks/endpoints/{id}/deliveries`).
 	 *
 	 * @param string|null $status `pending` | `succeeded` | `failed`
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `deliveries[]`, `next_cursor`
 	 */
-	public function listDeliveries(string $id, ?string $status = null, ?int $limit = null, ?string $cursor = null, ?int $timeout = null): array
+	public function listDeliveries(string $id, ?string $status = null, ?int $limit = null, ?string $cursor = null): array
 	{
-		return $this->call('list_deliveries', 'GET', "/endpoints/{$this->requireId($id)}/deliveries", params: [ 'status' => $status, 'limit' => $limit, 'cursor' => $cursor ], timeout: $timeout);
+		return $this->call('list_deliveries', 'GET', '/webhooks/endpoints/' . $this->segment($id) . '/deliveries', Query::present([
+			'status' => $status,
+			'limit' => $limit,
+			'cursor' => $cursor,
+		]));
 	}
 
 	/**
@@ -150,29 +133,29 @@ final class Webhooks
 	 *
 	 * @return \Generator<int, array<string, mixed>>
 	 */
-	public function iterateDeliveries(string $id, ?string $status = null, ?int $limit = null, ?string $cursor = null, ?int $timeout = null): \Generator
+	public function iterateDeliveries(string $id, ?string $status = null, ?int $limit = null, ?string $cursor = null): \Generator
 	{
-		yield from Query::paginate(fn (?string $next) => $this->listDeliveries($id, $status, $limit, $next, $timeout), 'deliveries', $cursor);
+		yield from Query::paginate(fn (?string $next) => $this->listDeliveries($id, $status, $limit, $next), 'deliveries', $cursor);
 	}
 
 	/**
-	 * Tek teslim kaydı; gönderilen olayın `payload`'ını içerir (`GET /webhooks/deliveries/:id`).
+	 * Tek teslim kaydı; gönderilen olay zarfını `payload` olarak içerir (`GET /webhooks/deliveries/{id}`).
 	 *
-	 * @return array<string, mixed>
+	 * @return array<string, mixed> `delivery`
 	 */
-	public function getDelivery(string $id, ?int $timeout = null): array
+	public function getDelivery(string $id): array
 	{
-		return $this->call('get_delivery', 'GET', "/deliveries/{$this->requireId($id)}", timeout: $timeout);
+		return $this->call('get_delivery', 'GET', '/webhooks/deliveries/' . $this->segment($id));
 	}
 
 	/**
-	 * Başarısız (`failed`) bir teslimi yeniden kuyruğa alır (`POST /webhooks/deliveries/:id/retry`).
+	 * Başarısız (`failed`) bir teslimi sayacı sıfırlayarak yeniden kuyruğa alır (`POST /webhooks/deliveries/{id}/retry`).
 	 *
 	 * @return array<string, mixed>
 	 */
-	public function retryDelivery(string $id, ?int $timeout = null): array
+	public function retryDelivery(string $id): array
 	{
-		return $this->call('retry_delivery', 'POST', "/deliveries/{$this->requireId($id)}/retry", timeout: $timeout);
+		return $this->call('retry_delivery', 'POST', '/webhooks/deliveries/' . $this->segment($id) . '/retry');
 	}
 
 	/**
@@ -191,7 +174,7 @@ final class Webhooks
 	{
 		$timestamp = self::headerValue($headers, 'x-webhook-timestamp');
 		$signature = self::headerValue($headers, 'x-webhook-signature');
-		if ($timestamp === null || $signature === null || !is_numeric($timestamp)) {
+		if ($timestamp === null || $signature === null || preg_match('/^\d+$/', $timestamp) !== 1) {
 			return false;
 		}
 
@@ -205,8 +188,8 @@ final class Webhooks
 	}
 
 	/**
-	 * İmzayı doğrular ve olay zarfını (`['id', 'type', 'created_at', 'data']`) döner; imza geçersizse
-	 * ya da gövde JSON değilse `ChallengeRequestException` fırlatır.
+	 * İmzayı doğrular ve olay zarfını (`id`, `type`, `created_at`, `data`) döner; imza geçersizse ya da
+	 * gövde JSON nesnesi değilse `WebhookSignatureException` fırlatır.
 	 *
 	 * @param array<string, string|string[]|null> $headers
 	 * @return array<string, mixed>
@@ -214,12 +197,12 @@ final class Webhooks
 	public static function constructEvent(string $rawBody, array $headers, string $secret, int $toleranceSec = self::SIGNATURE_TOLERANCE_SEC, ?int $nowSec = null): array
 	{
 		if (!self::verifySignature($rawBody, $headers, $secret, $toleranceSec, $nowSec)) {
-			throw new ChallengeRequestException('invalid webhook signature', status: 400, service: 'webhooks');
+			throw new WebhookSignatureException('Invalid webhook signature.');
 		}
 
 		$event = json_decode($rawBody, true);
 		if (!is_array($event)) {
-			throw new ChallengeRequestException('the webhook body is not JSON', status: 400, service: 'webhooks');
+			throw new WebhookSignatureException('The webhook body is not a JSON object.');
 		}
 
 		return $event;

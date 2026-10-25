@@ -2,112 +2,136 @@
 
 namespace ClearanceRest\Tests;
 
-use ClearanceRest\Client;
-use ClearanceRest\Exceptions\ChallengeException;
-use ClearanceRest\Tests\Support\RecordingClient;
-use GuzzleHttp\Psr7\Response;
+use ClearanceRest\Exceptions\InsufficientBalanceException;
+use ClearanceRest\Exceptions\NetworkException;
+use ClearanceRest\Tests\Support\Sandbox;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
 use PHPUnit\Framework\TestCase;
-use InspectorRest\Inspector;
-use InspectorRest\Labels;
 
+/**
+ * Inspector paketi kurulu olmadan: `inspector` seçeneği yapısal bir nesne kabul eder
+ * (`onRequest`, `onResponse`, `onBody`, `onError`, `onSettled`).
+ */
 final class InspectorTest extends TestCase
 {
-	private RecordingClient $ingest;
-
-	private function inspector(): Inspector
+	public function testWorksWithoutInspector(): void
 	{
-		$this->ingest = new RecordingClient([ new Response(200, [], '{"ok":true}') ]);
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'balance' => 1 ]) ]);
 
-		return new Inspector([
-			'server_url' => 'http://inspector.test',
-			'service' => 'clearance-rest-sdk',
-			'batch_size' => 1000,
-			'http_client' => $this->ingest->client,
-		]);
+		$this->assertSame(1, $sandbox->client->account->balance()['balance']);
 	}
 
-	/** @return array<int, array<string, mixed>> */
-	private function events(Inspector $inspector): array
+	public function testReportsRequestLifecycleWithServiceAndOpLabels(): void
 	{
-		$inspector->flush();
-		$events = [];
-		foreach ($this->ingest->history as $entry) {
-			$events = array_merge($events, json_decode((string) $entry['request']->getBody(), true)['events']);
-		}
+		$inspector = new RecordingInspector();
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'balance' => 1 ]) ], [ 'inspector' => $inspector, 'labels' => [ 'env' => 'test' ] ]);
 
-		return $events;
+		$sandbox->client->account->balance();
+
+		$this->assertSame([ 'onRequest', 'onResponse', 'onBody', 'onSettled' ], array_column($inspector->events, 0));
+
+		[ , $request ] = $inspector->events[0];
+		$this->assertSame('GET', $request['method']);
+		$this->assertSame('https://api.clearance.rest/account/balance', $request['url']);
+		$this->assertSame(1, $request['attempt']);
+		$this->assertSame('account', $request['labels']['service']);
+		$this->assertSame('account.balance', $request['labels']['op']);
+		$this->assertSame('test', $request['labels']['env']);
+		$this->assertArrayNotHasKey('provider', $request['labels']);
+		$this->assertSame('sdk-php', $request['headers']['X-Client']);
+		$this->assertMatchesRegularExpression('/^[0-9a-f-]{36}$/', $request['request_id']);
+
+		[ , $response ] = $inspector->events[1];
+		$this->assertSame(200, $response['status']);
+		$this->assertSame($request['request_id'], $response['request_id']);
+
+		[ , $body ] = $inspector->events[2];
+		$this->assertTrue($body['parse_ok']);
+		$this->assertSame('{"success":true,"balance":1}', $body['raw_body']);
+
+		[ , $settled ] = $inspector->events[3];
+		$this->assertSame('ok', $settled['outcome']);
 	}
 
-	public function testSuccessfulRequestEmitsLifecycleEventsWithLabels(): void
+	public function testOpLabelNamesTheMethod(): void
 	{
-		$inspector = $this->inspector();
-		$api = new RecordingClient([ new Response(200, [ 'content-type' => 'application/json' ], json_encode([ 'success' => true, 'countries' => [] ])) ]);
-		$client = new Client(apiKey: 'cr_live_test', httpClient: $api->client, inspector: $inspector, labels: [ 'env' => 'test' ]);
+		$inspector = new RecordingInspector();
+		$sandbox = new Sandbox([ Sandbox::json(), Sandbox::json(), Sandbox::json() ], [ 'inspector' => $inspector ]);
 
-		Labels::with([ 'account_id' => '7' ], fn () => $client->numbers->countries(numberProvider: 'herosms'));
+		$sandbox->client->numbers->waitForSms('+14155550100');
+		$sandbox->client->emails->wait();
+		$sandbox->client->webhooks->createEndpoint('https://x.test', [ '*' ]);
 
-		$events = $this->events($inspector);
-		$this->assertSame([ 'request', 'response', 'body', 'settled' ], array_column($events, 'type'));
-		$this->assertCount(1, array_unique(array_column($events, 'request_id')));
-		$this->assertSame('GET', $events[0]['method']);
-		$this->assertStringContainsString('/numbers/', $events[0]['url']);
-		$this->assertSame('cr_live_test', $events[0]['headers']['X-API-Key']);
-		$this->assertSame(200, $events[1]['status']);
-		$this->assertSame('ok', $events[3]['outcome']);
-
-		foreach ($events as $event) {
-			$this->assertSame('numbers', $event['labels']['service']);
-			$this->assertSame('numbers.countries', $event['labels']['op']);
-			$this->assertSame('herosms', $event['labels']['number_provider']);
-			$this->assertSame('test', $event['labels']['env']);
-			$this->assertSame('7', $event['labels']['account_id']);
-		}
+		$ops = array_values(array_map(static fn (array $e) => $e[1]['labels']['op'], array_filter($inspector->events, static fn (array $e) => $e[0] === 'onRequest')));
+		$this->assertSame([ 'numbers.wait_for_sms', 'emails.wait', 'webhooks.create_endpoint' ], $ops);
 	}
 
-	public function testDomainErrorIsReportedAndSettlesAsError(): void
+	public function testApiErrorsAreReportedAsDomainErrors(): void
 	{
-		$inspector = $this->inspector();
-		$api = new RecordingClient([ new Response(200, [ 'content-type' => 'application/json' ], json_encode([ 'success' => false, 'error' => 'boom' ])) ]);
-		$client = new Client(httpClient: $api->client, inspector: $inspector);
+		$inspector = new RecordingInspector();
+		$sandbox = new Sandbox([ Sandbox::error(402, 'insufficient_balance') ], [ 'inspector' => $inspector ]);
 
 		try {
-			$client->numbers->countries(numberProvider: 'herosms');
-			$this->fail('exception bekleniyordu');
-		} catch (ChallengeException) {
+			$sandbox->client->numbers->rent(type: 'temporary', country: 'US', service: 'tg');
+			$this->fail('InsufficientBalanceException expected.');
+		} catch (InsufficientBalanceException) {
+			$this->addToAssertionCount(1);
 		}
 
-		$events = $this->events($inspector);
-		$this->assertSame([ 'request', 'response', 'body', 'error', 'settled' ], array_column($events, 'type'));
-		$this->assertSame('domain', $events[3]['phase']);
-		$this->assertSame('error', $events[4]['outcome']);
+		$events = array_column($inspector->events, 1, 0);
+		$this->assertSame('domain', $events['onError']['phase']);
+		$this->assertSame('error', $events['onSettled']['outcome']);
+		$this->assertInstanceOf(InsufficientBalanceException::class, $events['onSettled']['error']);
 	}
 
-	public function testNetworkErrorIsReported(): void
+	public function testNetworkErrorsAreReportedAsNetworkErrors(): void
 	{
-		$inspector = $this->inspector();
-		$api = new RecordingClient([ new \GuzzleHttp\Exception\ConnectException('down', new \GuzzleHttp\Psr7\Request('GET', 'http://x.test')) ]);
-		$client = new Client(httpClient: $api->client, inspector: $inspector);
+		$inspector = new RecordingInspector();
+		$sandbox = new Sandbox([ new ConnectException('cURL error 6: Could not resolve host', new Request('GET', 'https://x.test')) ], [ 'inspector' => $inspector ]);
 
 		try {
-			$client->emails->accounts('gmail');
-			$this->fail('exception bekleniyordu');
-		} catch (ChallengeException) {
+			$sandbox->client->account->balance();
+			$this->fail('NetworkException expected.');
+		} catch (NetworkException) {
+			$this->addToAssertionCount(1);
 		}
 
-		$events = $this->events($inspector);
-		$this->assertSame([ 'request', 'error', 'settled' ], array_column($events, 'type'));
-		$this->assertSame('network', $events[1]['phase']);
-		$this->assertSame('emails.accounts', $events[0]['labels']['op']);
-		$this->assertSame('gmail', $events[0]['labels']['email_provider']);
+		$events = array_column($inspector->events, 1, 0);
+		$this->assertSame('network', $events['onError']['phase']);
+		$this->assertSame('error', $events['onSettled']['outcome']);
 	}
 
-	public function testNoEventsWithoutInspector(): void
+	public function testFailingInspectorDoesNotBreakRequests(): void
 	{
-		$api = new RecordingClient([ new Response(200, [ 'content-type' => 'application/json' ], json_encode([ 'success' => true ])) ]);
-		$client = new Client(httpClient: $api->client);
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'balance' => 2 ]) ], [ 'inspector' => new ThrowingInspector() ]);
 
-		$client->numbers->countries(numberProvider: 'herosms');
-
-		$this->assertCount(1, $api->history);
+		$previous = ini_set('error_log', '/dev/null');
+		try {
+			$this->assertSame(2, $sandbox->client->account->balance()['balance']);
+		} finally {
+			ini_set('error_log', $previous === false ? '' : $previous);
+		}
 	}
+}
+
+final class RecordingInspector
+{
+	/** @var array<int, array{0: string, 1: array<string, mixed>}> */
+	public array $events = [];
+
+	public function onRequest(array $p): void { $this->events[] = [ 'onRequest', $p ]; }
+	public function onResponse(array $p): void { $this->events[] = [ 'onResponse', $p ]; }
+	public function onBody(array $p): void { $this->events[] = [ 'onBody', $p ]; }
+	public function onError(array $p): void { $this->events[] = [ 'onError', $p ]; }
+	public function onSettled(array $p): void { $this->events[] = [ 'onSettled', $p ]; }
+}
+
+final class ThrowingInspector
+{
+	public function onRequest(array $p): void { throw new \RuntimeException('boom'); }
+	public function onResponse(array $p): void { throw new \RuntimeException('boom'); }
+	public function onBody(array $p): void { throw new \RuntimeException('boom'); }
+	public function onError(array $p): void { throw new \RuntimeException('boom'); }
+	public function onSettled(array $p): void { throw new \RuntimeException('boom'); }
 }
