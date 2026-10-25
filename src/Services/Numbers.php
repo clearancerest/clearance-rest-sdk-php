@@ -266,4 +266,28 @@ final class Numbers extends Service
 			'code_regex' => $codeRegex,
 		]), waits: true, timeout: $timeout);
 	}
+
+	/**
+	 * Cihaz numarası bağlamak için tek kullanımlık (30 sn) QR token'ı üretir (`POST /numbers/device/claim/rest`).
+	 * `qr_payload` Android uygulamasında taranır; `apk_url` uygulamanın indirme adresidir.
+	 *
+	 * @param string|null $label bağlanan numaraya projede gösterilecek etiket
+	 * @return array<string, mixed> `token`, `expires_at`, `qr_payload`, `apk_url`
+	 */
+	public function deviceClaim(?string $label = null): array
+	{
+		return $this->call('device_claim', 'POST', '/numbers/device/claim/rest', body: Query::present([ 'label' => $label ]) ?: new \stdClass());
+	}
+
+	/**
+	 * Canlı bağlama oturumu için tek kullanımlık (60 sn) bilet üretir (`POST /numbers/device/claim/ticket`). Tarayıcı
+	 * `/numbers/device/claim/socket?mobile_claim_ticket=` adresine WebSocket açar; API anahtarı tarayıcıya verilmez.
+	 *
+	 * @param string|null $label bağlanan numaraya projede gösterilecek etiket
+	 * @return array<string, mixed> `mobile_claim_ticket`, `expires_at`, `ttl_ms`, `apk_url`
+	 */
+	public function deviceClaimTicket(?string $label = null): array
+	{
+		return $this->call('device_claim_ticket', 'POST', '/numbers/device/claim/ticket', body: Query::present([ 'label' => $label ]) ?: new \stdClass());
+	}
 }

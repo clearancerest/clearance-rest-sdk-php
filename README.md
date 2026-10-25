@@ -89,6 +89,12 @@ $client->numbers->resendItem($id);
 
 // Wait for an SMS
 $sms = $client->numbers->waitForSms('+14155550100', sender: 'Service', timestamp: new DateTimeImmutable(), matchRegex: 'code', codeRegex: '(\d{6})');
+
+// Connect a device number: a single-use QR token (30 s) for the Android app, or a ticket (60 s) for the live claim
+// socket. Both return apk_url, the download address of the app.
+$claim = $client->numbers->deviceClaim('office phone');
+echo $claim['qr_payload'], ' ', $claim['apk_url'];
+$ticket = $client->numbers->deviceClaimTicket('office phone');
 ```
 
 ## Emails
@@ -298,6 +304,8 @@ $client = new Client([
 | | `releaseItem(id)` | `POST /numbers/items/{id}/release` |
 | | `resendItem(id)` | `POST /numbers/items/{id}/resend` |
 | | `waitForSms(number, ...)` | `GET /numbers/sms/wait` |
+| | `deviceClaim(label?)` | `POST /numbers/device/claim/rest` |
+| | `deviceClaimTicket(label?)` | `POST /numbers/device/claim/ticket` |
 | `emails` | `wait(...)` | `GET /emails/wait` |
 | | `getAttachment(key)` | `GET /emails/attachments/{key}` |
 | | `listAccounts(...)`, `iterateAccounts(...)` | `GET /emails/accounts` |

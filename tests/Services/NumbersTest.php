@@ -218,4 +218,24 @@ final class NumbersTest extends TestCase
 			$this->assertSame('wait_timeout', $e->getErrorCode());
 		}
 	}
+
+	public function testDeviceClaimAndTicket(): void
+	{
+		$sandbox = new Sandbox([
+			Sandbox::json([ 'success' => true, 'token' => 'tok', 'expires_at' => 1, 'qr_payload' => 'clearance-rest-numbers://claim?token=tok', 'apk_url' => 'https://api.example.test/numbers/device/download_apk' ]),
+			Sandbox::json([ 'success' => true, 'mobile_claim_ticket' => 'tkt', 'expires_at' => 1, 'ttl_ms' => 60000, 'apk_url' => 'https://api.example.test/numbers/device/download_apk' ]),
+		]);
+
+		$claim = $sandbox->client->numbers->deviceClaim('office');
+		$this->assertSame('POST', $sandbox->request()->getMethod());
+		$this->assertSame('/numbers/device/claim/rest', $sandbox->target());
+		$this->assertSame('{"label":"office"}', (string) $sandbox->request()->getBody());
+		$this->assertSame('tok', $claim['token']);
+		$this->assertStringContainsString('download_apk', $claim['apk_url']);
+
+		$ticket = $sandbox->client->numbers->deviceClaimTicket();
+		$this->assertSame('/numbers/device/claim/ticket', $sandbox->target());
+		$this->assertSame('{}', (string) $sandbox->request()->getBody());
+		$this->assertSame('tkt', $ticket['mobile_claim_ticket']);
+	}
 }
