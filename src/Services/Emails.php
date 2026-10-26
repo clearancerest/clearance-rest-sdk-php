@@ -219,7 +219,6 @@ final class Emails extends Service
 	 * @param int|null $expiresIn geçerlilik süresi (saniye; 3600-2592000, varsayılan 604800)
 	 * @param int|null $maxUses en çok kaç bağlantı (varsayılan 1, 0 = sınırsız)
 	 * @param string[]|null $providers `gmail`, `outlook`
-	 * @param string|null $locale `en` | `tr`
 	 * @param string|null $returnUrl bağlantı sonrası dönülecek URL (projenin izinli dönüş origin'lerinde)
 	 * @param array<string, mixed>|null $metadata bağlanan her posta kutusunun metadata'sına yazılır ve `email_account.connected` olayında gelir
 	 * @param array{name?: string, logo_url?: string, description?: string, primary_color?: string}|null $branding projenin varsayılan görünümünü alan alan ezer
@@ -229,7 +228,6 @@ final class Emails extends Service
 		?int $expiresIn = null,
 		?int $maxUses = null,
 		?array $providers = null,
-		?string $locale = null,
 		?string $returnUrl = null,
 		?array $metadata = null,
 		?array $branding = null,
@@ -238,7 +236,6 @@ final class Emails extends Service
 			'expires_in' => $expiresIn,
 			'max_uses' => $maxUses,
 			'providers' => $providers,
-			'locale' => $locale,
 			'return_url' => $returnUrl,
 			'metadata' => $metadata === null ? null : Query::object($metadata),
 			'branding' => $branding === null ? null : Query::object($branding),
