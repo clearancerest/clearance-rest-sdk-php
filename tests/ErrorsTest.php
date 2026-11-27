@@ -40,7 +40,7 @@ final class ErrorsTest extends TestCase
 			'upstream_error' => [ 502, 'upstream_error', ServerException::class ],
 			'provider_unavailable' => [ 503, 'provider_unavailable', ProviderUnavailableException::class ],
 			'supply_unavailable' => [ 503, 'supply_unavailable', ProviderUnavailableException::class ],
-			'other 503 code' => [ 503, 'smtp_not_configured', ServerException::class ],
+			'other 503 code' => [ 503, 'email_not_configured', ServerException::class ],
 			'internal_error' => [ 500, 'internal_error', ServerException::class ],
 			'unmapped 413' => [ 413, 'payload_too_large', ApiException::class ],
 			'unmapped 410' => [ 410, 'auth_link_expired', ApiException::class ],
