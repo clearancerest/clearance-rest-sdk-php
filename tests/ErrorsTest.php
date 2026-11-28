@@ -10,6 +10,7 @@ use ClearanceRest\Exceptions\InsufficientBalanceException;
 use ClearanceRest\Exceptions\NotFoundException;
 use ClearanceRest\Exceptions\PermissionException;
 use ClearanceRest\Exceptions\PreconditionFailedException;
+use ClearanceRest\Exceptions\PriceLimitExceededException;
 use ClearanceRest\Exceptions\ProviderUnavailableException;
 use ClearanceRest\Exceptions\RateLimitException;
 use ClearanceRest\Exceptions\ServerException;
@@ -40,6 +41,7 @@ final class ErrorsTest extends TestCase
 			'upstream_error' => [ 502, 'upstream_error', ServerException::class ],
 			'provider_unavailable' => [ 503, 'provider_unavailable', ProviderUnavailableException::class ],
 			'supply_unavailable' => [ 503, 'supply_unavailable', ProviderUnavailableException::class ],
+			'price_limit_exceeded' => [ 503, 'price_limit_exceeded', PriceLimitExceededException::class ],
 			'other 503 code' => [ 503, 'email_not_configured', ServerException::class ],
 			'internal_error' => [ 500, 'internal_error', ServerException::class ],
 			'unmapped 413' => [ 413, 'payload_too_large', ApiException::class ],

@@ -174,11 +174,16 @@ match ($result['status']) {
 // Solve hCaptcha in a real browser
 $client->captchas->resolve('hcaptcha', ['website_url' => '...', 'website_key' => '...'], mode: 'browser');
 
-// Supported types, their fields, solution fields and the price of 1000 solutions
-$client->captchas->types();
+// Supported types, their fields, solution fields and the price range of 1000 solutions
+$types = $client->captchas->types()['types'];
+// $types[0]['price']: ['min_per_1000' => 2.4, 'max_per_1000' => 3], or null while the type has no price
 ```
 
 `resolve` returns the response, which carries its own `status`: `solved` (charged), `failed` or `timeout` (not charged). Only HTTP errors and error envelopes throw. The body is closed: unknown fields are rejected with `ValidationException`. `mode: 'browser'` throws `ProviderUnavailableException` when no browser worker is connected.
+
+**Pricing.** Each type has a price range (`price.min_per_1000` to `price.max_per_1000`, USD per 1000 solutions). When a request is accepted, the upper price of one solution is held from the balance; a balance below it throws `InsufficientBalanceException` and `getDetails()['required']` is the held amount. When the captcha is solved, the final charge (`$result['price']`) follows the actual cost of that solve, within the range of the type, and the rest of the hold is released. `failed` and `timeout` results have a `price` of `0`. If no solver can take the request within the range, the call throws `PriceLimitExceededException` and nothing is charged.
+
+**Minimum timeout.** `captchas->resolve` needs a `timeout` of at least `10000` ms (the `timeout` option applies when the call has none). A shorter value throws `ValidationException` with `getErrorCode()` `invalid_service_timeout` and `getDetails()['min_ms']`.
 
 ## Webhooks
 
@@ -229,7 +234,7 @@ http_response_code(200); // any 2xx acknowledges the delivery
 
 ```php
 $balance = $client->account->balance();
-// balance, held, currency, project: { spent_today, spent_this_month, daily_limit, monthly_limit }
+// balance, held, currency, project: { spent_today, spent_this_week, spent_this_month, daily_limit, weekly_limit, monthly_limit }
 ```
 
 ## Errors
@@ -249,6 +254,7 @@ Everything the SDK throws extends `ClearanceRest\Exceptions\ClearanceRestExcepti
 | `PreconditionFailedException` | `metadata_version_mismatch` (412): `ifMatch` is stale; `getCurrentVersion()`. |
 | `RateLimitException` | HTTP 429. |
 | `ProviderUnavailableException` | `provider_unavailable`, `supply_unavailable` (503): nothing can serve the request right now; retry shortly. |
+| `PriceLimitExceededException` | `price_limit_exceeded` (503): no solver can take the captcha within the published price range of its type; nothing was charged. |
 | `ServerException` | Other HTTP 5xx, for example `upstream_error`. |
 | `WaitTimeoutException` | `wait_timeout`: nothing matched within the wait time. |
 | `NetworkException` | The request did not reach the API. |

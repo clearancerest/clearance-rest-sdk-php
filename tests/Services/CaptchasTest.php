@@ -2,6 +2,8 @@
 
 namespace ClearanceRest\Tests\Services;
 
+use ClearanceRest\Exceptions\InsufficientBalanceException;
+use ClearanceRest\Exceptions\PriceLimitExceededException;
 use ClearanceRest\Exceptions\ProviderUnavailableException;
 use ClearanceRest\Exceptions\ValidationException;
 use ClearanceRest\Tests\Support\Sandbox;
@@ -91,9 +93,44 @@ final class CaptchasTest extends TestCase
 		$sandbox->client->captchas->resolve('turnstile', [ 'provider' => 'x' ]);
 	}
 
+	public function testPriceLimitExceededMinimumTimeoutAndHoldErrorsAreThrown(): void
+	{
+		$sandbox = new Sandbox([
+			Sandbox::error(503, 'price_limit_exceeded'),
+			Sandbox::error(400, 'invalid_service_timeout', 'Too short.', [ 'min_ms' => 10000 ]),
+			Sandbox::error(402, 'insufficient_balance', 'Low.', [ 'balance' => 0.001, 'required' => 0.003 ]),
+		]);
+
+		try {
+			$sandbox->client->captchas->resolve('funcaptcha', [ 'website_url' => 'https://example.com', 'website_key' => 'k' ]);
+			$this->fail('PriceLimitExceededException expected.');
+		} catch (PriceLimitExceededException $e) {
+			$this->assertSame(503, $e->getStatus());
+			$this->assertSame('price_limit_exceeded', $e->getErrorCode());
+		}
+
+		try {
+			$sandbox->client->captchas->resolve('turnstile', [ 'website_url' => 'https://example.com', 'website_key' => 'k' ], timeout: 5000);
+			$this->fail('ValidationException expected.');
+		} catch (ValidationException $e) {
+			$this->assertSame('invalid_service_timeout', $e->getErrorCode());
+			$this->assertSame([ 'min_ms' => 10000 ], $e->getDetails());
+		}
+
+		try {
+			$sandbox->client->captchas->resolve('turnstile', [ 'website_url' => 'https://example.com', 'website_key' => 'k' ]);
+			$this->fail('InsufficientBalanceException expected.');
+		} catch (InsufficientBalanceException $e) {
+			$this->assertSame(0.003, $e->getDetails()['required']);
+		}
+	}
+
 	public function testTypes(): void
 	{
-		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'types' => [ [ 'type' => 'turnstile', 'price_per_1000' => 1.2 ] ] ]) ]);
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'types' => [
+			[ 'type' => 'turnstile', 'price' => [ 'min_per_1000' => 2.4, 'max_per_1000' => 3 ] ],
+			[ 'type' => 'datadome', 'price' => null ],
+		] ]) ]);
 
 		$types = $sandbox->client->captchas->types();
 
@@ -101,5 +138,7 @@ final class CaptchasTest extends TestCase
 		$this->assertSame('/captchas/types', $sandbox->target());
 		$this->assertFalse($sandbox->request()->hasHeader('X-Service-Timeout'));
 		$this->assertSame('turnstile', $types['types'][0]['type']);
+		$this->assertSame([ 'min_per_1000' => 2.4, 'max_per_1000' => 3 ], $types['types'][0]['price']);
+		$this->assertNull($types['types'][1]['price']);
 	}
 }

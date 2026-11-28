@@ -8,6 +8,7 @@ use ClearanceRest\Exceptions\ConflictException;
 use ClearanceRest\Exceptions\InsufficientBalanceException;
 use ClearanceRest\Exceptions\NotFoundException;
 use ClearanceRest\Exceptions\PermissionException;
+use ClearanceRest\Exceptions\PriceLimitExceededException;
 use ClearanceRest\Exceptions\PreconditionFailedException;
 use ClearanceRest\Exceptions\ProviderUnavailableException;
 use ClearanceRest\Exceptions\RateLimitException;
@@ -30,6 +31,7 @@ final class ErrorFactory
 		'spend_limit_exceeded' => SpendLimitExceededException::class,
 		'provider_unavailable' => ProviderUnavailableException::class,
 		'supply_unavailable' => ProviderUnavailableException::class,
+		'price_limit_exceeded' => PriceLimitExceededException::class,
 		'wait_timeout' => WaitTimeoutException::class,
 		'metadata_version_mismatch' => PreconditionFailedException::class,
 		'validation_error' => ValidationException::class,
