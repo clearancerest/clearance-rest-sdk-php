@@ -1,7 +1,8 @@
 # clearance-rest-sdk-php
 
-**Durum:** Geliştirme aşamasında  
-**Tür:** Bağımsız kütüphane / ürün
+**Durum:** Yayında  
+**Tür:** Bağımsız kütüphane / ürün  
+**Yayın:** Packagist (`clearance-rest/sdk`)
 
 clearance.rest için PHP SDK'sı (Composer paketi `clearance-rest/sdk`, PHP ^8.2, Guzzle, PSR-4 `ClearanceRest\`). Node SDK'sı (`clearance-rest-sdk-node`) ile aynı REST yüzeyini, aynı auth (`X-API-Key`), `X-Client` ve `X-Service-Timeout` sözleşmesini sunar; iki SDK her zaman eşit kapsamda kalır. Kullanım: `README.md`.
 
@@ -30,3 +31,9 @@ clearance.rest için PHP SDK'sı (Composer paketi `clearance-rest/sdk`, PHP ^8.2
 ## Bağımlılıklar
 
 SDK'nın dışa açık API'si değişirse `clearance-rest-sdk-node` ve `clearance-rest-docs` içindeki SDK sayfaları da güncellenir; tüketicileri `updeps graph` ile bulunur. Public API ucu değişince bu SDK'nın ilgili servis sınıfı ve testi güncellenir.
+
+## Yayın
+
+- Paket Packagist'te yayındadır; sürüm git tag'inden gelir (`composer.json`'da `version` yoktur). Sürümler semver'e göre artırılır, her sürüm `CHANGELOG.md`'ye `## [x.y.z] - tarih` başlığıyla yazılır. Kırıcı değişiklik yeni bir major sürümle çıkar.
+- Yayın `.github/workflows/publish.yml` ile yapılır (yalnızca elle: `gh workflow run publish.yml --ref main`): `CHANGELOG.md`'nin en üstteki sürümü için tag yoksa testler, `v<sürüm>` tag'i ve GitHub Release oluşturulur, Packagist'e güncelleme bildirilir (`PACKAGIST_USERNAME`, `PACKAGIST_TOKEN` secret'ları).
+- Akış: `CHANGELOG.md`'ye yeni sürüm başlığı eklenir, commit + push, iş akışı çalıştırılır, Packagist sayfasıyla doğrulanır. Projenin `/deploy` skill'i bunu yapar.

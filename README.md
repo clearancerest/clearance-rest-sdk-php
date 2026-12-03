@@ -9,26 +9,8 @@ PHP client for [clearance.rest](https://clearance.rest): phone numbers for SMS v
 
 ## Installation
 
-The package is not on Packagist yet. Add its Git repository to your project's `composer.json`:
-
-```json
-{
-    "repositories": [
-        { "type": "vcs", "url": "https://github.com/clearancerest/clearance-rest-sdk-php" }
-    ]
-}
-```
-
-then require the `main` branch:
-
 ```bash
-composer require clearance-rest/sdk:dev-main
-```
-
-The repository is private, so Composer needs a GitHub token that can read it:
-
-```bash
-composer config github-oauth.github.com <token>
+composer require clearance-rest/sdk
 ```
 
 ## Quick start
