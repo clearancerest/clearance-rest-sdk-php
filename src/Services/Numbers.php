@@ -248,7 +248,8 @@ final class Numbers extends Service
 	 * @param string|null $matchRegex yalnızca gövdesi eşleşenler
 	 * @param string|null $codeRegex gövdeden kod çıkarır (ilk yakalama grubu, yoksa tüm eşleşme) -> `code`
 	 * @param int|null $timeout bekleme süresi (ms); yoksa istemcinin `timeout` değeri
-	 * @return array<string, mixed> `code`, `from`, `to`, `body`, `message_id`, `received_at`
+	 * @param bool|null $markAsRead istek beklerken gelen SMS'i telefonda okundu işaretler (yalnızca cihaz numaraları; uygulamanın bildirim erişimi gerekir); yanıttaki `mark_as_read` sonucu bildirir
+	 * @return array<string, mixed> `code`, `from`, `to`, `body`, `message_id`, `received_at`, `mark_as_read` (yalnızca `markAsRead: true` ile)
 	 */
 	public function waitForSms(
 		string $number,
@@ -257,6 +258,7 @@ final class Numbers extends Service
 		?string $matchRegex = null,
 		?string $codeRegex = null,
 		?int $timeout = null,
+		?bool $markAsRead = null,
 	): array {
 		return $this->call('wait_for_sms', 'GET', '/numbers/sms/wait', Query::present([
 			'number' => $number,
@@ -264,6 +266,7 @@ final class Numbers extends Service
 			'timestamp' => Query::timestamp($timestamp),
 			'match_regex' => $matchRegex,
 			'code_regex' => $codeRegex,
+			'mark_as_read' => $markAsRead,
 		]), waits: true, timeout: $timeout);
 	}
 

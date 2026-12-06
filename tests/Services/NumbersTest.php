@@ -206,6 +206,16 @@ final class NumbersTest extends TestCase
 		$this->assertSame('/numbers/sms/wait?number=%2B14155550100&timestamp=1700000000123', $sandbox->target());
 	}
 
+	public function testWaitForSmsSendsMarkAsRead(): void
+	{
+		$sandbox = new Sandbox([ Sandbox::json([ 'success' => true, 'code' => null, 'from' => 'Svc', 'to' => '+905321112233', 'body' => 'x', 'message_id' => 'm1', 'received_at' => '2026-10-25T10:00:00.000Z', 'mark_as_read' => 'scheduled' ]) ]);
+
+		$sms = $sandbox->client->numbers->waitForSms('+905321112233', markAsRead: true);
+
+		$this->assertSame('/numbers/sms/wait?number=%2B905321112233&mark_as_read=true', $sandbox->target());
+		$this->assertSame('scheduled', $sms['mark_as_read']);
+	}
+
 	public function testWaitForSmsTimeoutIsHttp200WithWaitTimeoutError(): void
 	{
 		$sandbox = new Sandbox([ Sandbox::error(200, 'wait_timeout', 'No matching SMS arrived before the timeout.') ]);

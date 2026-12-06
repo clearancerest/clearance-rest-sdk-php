@@ -92,6 +92,10 @@ $client->numbers->resendItem($id);
 // Wait for an SMS
 $sms = $client->numbers->waitForSms('+14155550100', sender: 'Service', timestamp: new DateTimeImmutable(), matchRegex: 'code', codeRegex: '(\d{6})');
 
+// Device numbers: mark the SMS as read on the phone; `mark_as_read` in the response tells whether it was scheduled.
+$read = $client->numbers->waitForSms('+905321112233', codeRegex: '(\d{6})', markAsRead: true);
+echo $read['mark_as_read'];
+
 // Connect a device number: a single-use QR token (30 s) for the Android app, or a ticket (60 s) for the live claim
 // socket. Both return apk_url, the download address of the app.
 $claim = $client->numbers->deviceClaim('office phone');
@@ -311,7 +315,7 @@ $client = new Client([
 | | `updateItemMetadata(id, metadata, ?ifMatch)` | `PATCH /numbers/items/{id}` |
 | | `releaseItem(id)` | `POST /numbers/items/{id}/release` |
 | | `resendItem(id)` | `POST /numbers/items/{id}/resend` |
-| | `waitForSms(number, ...)` | `GET /numbers/sms/wait` |
+| | `waitForSms(number, sender?, timestamp?, matchRegex?, codeRegex?, timeout?, markAsRead?)` | `GET /numbers/sms/wait` |
 | | `deviceClaim(label?)` | `POST /numbers/device/claim/rest` |
 | | `deviceClaimTicket(label?)` | `POST /numbers/device/claim/ticket` |
 | `emails` | `wait(...)` | `GET /emails/wait` |
